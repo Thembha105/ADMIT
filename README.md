@@ -121,7 +121,7 @@ npm test
 
 ## Sprint Cadence
 
-2-week sprints. See `docs/Capstone_2026_Assignment_1.docx` for the full backlog, risk analysis, and non-backlog work items.
+2/3-week sprint. See `docs/Capstone_2026_Assignment_1.docx` for the full backlog, risk analysis, and non-backlog work items.
 
 ## Client
 

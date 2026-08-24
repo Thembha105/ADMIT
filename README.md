@@ -31,8 +31,8 @@ Admissions data currently lives across multiple spreadsheets, requiring manual c
 
 > **Note:** The stack below is our current direction, not finalised. Languages, frameworks, and other prerequisites may change as the project develops and are subject to team/client/supervisor discussion. This README will be updated if anything changes.
 
-- **Backend:** Python, Django
-- **Database:** PostgreSQL
+- **Backend:** Python, fastAPI
+- **Database:** Superbase + PostgreSQL
 - **Frontend:** React
 
 ## Getting Started

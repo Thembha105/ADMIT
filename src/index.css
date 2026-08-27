@@ -1,0 +1,387 @@
+/* Layout */
+
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    font-family: Arial, sans-serif;
+    background: #f5f6f8;
+}
+
+.app {
+    display: flex;
+    min-height: 100vh;
+}
+/*add more attributes here*/
+.page-subtitle {
+    font-family: Arial, sans-serif;
+}
+
+.sidebar {
+    width: 220px;
+    background: #d46d05;
+    color: white;
+    padding: 25px;
+}
+
+.sidebar h2 {
+    font-size: 24px;
+    letter-spacing: 0.5px;
+    font-weight: 700; 
+    margin-bottom: 30px;
+}
+
+.sidebar-item {
+    display: block;
+    color: white;
+    text-decoration: none;
+    font-size: 14px;
+    font-weight: 500;
+    transition: background 0.15s ease;
+    padding: 12px;
+    margin-bottom: 8px;
+    border-radius: 6px;
+}
+
+.sidebar-item:hover {
+    background: rgba(255, 255, 255, 0.12);
+}
+
+.sidebar-item.active {
+    background: #e69951;
+}
+
+.main {
+    flex: 1;
+    padding: 40px 48px;
+}
+
+.main h1 {
+    margin: 0 0 4px 0;
+    font-size: 26px;
+    color: #1f2430;
+}
+
+/*--Dashboard/Homepage--*/
+.dashboard-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 20px;
+    max-width: 1000px;
+}
+
+.dashboard-card {
+    background: white;
+    border-radius: 10px;
+    padding: 22px 24px;
+    border: 1px solid #e8e9ec;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+.dashboard-card .dashboard-label {
+    font-size: 13px;
+    color: #767d8a;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    margin: 0 0 10px 0;
+}
+
+.dashboard-card .dashboard-value {
+    font-size: 32px;
+    font-weight: 700;
+    color: #1f2430;
+    margin: 0;
+}
+
+.dashboard-card.accent-border {
+    border-left: 4px solid #d46d05;
+}
+
+/*ASR upload*/
+.upload-box {
+    background: white;
+    border: 2px dashed #bbb;
+    border-radius: 12px;
+    padding: 60px;
+    text-align: center;
+    max-width: 700px;
+}
+
+.upload-box input {
+    margin-top: 20px;
+}
+
+.file-name {
+    margin-top: 20px;
+    font-weight: bold;
+}
+
+.upload-button {
+    margin-top: 25px;
+    padding: 12px 20px;
+    border: none;
+    border-radius: 6px;
+    cursor: pointer;
+}
+
+/*Login page*/
+
+.login-page {
+    min-height: 100vh;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+}
+
+.login-box {
+    width: 400px;
+    padding: 40px;
+    border: 1px solid #ddd;
+    border-radius: 10px;
+}
+
+.login-box h1 {
+    text-align: center;
+}
+
+.login-box p {
+    text-align: center;
+}
+
+.login-box label {
+    display: block;
+    margin-top: 20px;
+}
+
+.login-box input {
+    width: 100%;
+    padding: 10px;
+    margin-top: 5px;
+    box-sizing: border-box;
+}
+
+.login-box button {
+    width: 100%;
+    padding: 12px;
+    margin-top: 25px;
+}
+
+.logout button {
+    margin-bottom: 1px;
+    
+}
+
+/*  APPLICANTS PAGE */
+
+.page-header {
+    margin-bottom: 25px;
+}
+
+.page-subtitle {
+    font-size: 14px;
+    color: #64748b;
+    margin-top: 5px;
+}
+
+
+/* SEARCH */
+
+.search-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 15px;
+    position: relative;
+}
+
+.search-input {
+    flex: 1;
+    height: 44px;
+    padding: 0 15px;
+    border: 1px solid #d9dee7;
+    border-radius: 8px;
+    background: white;
+    font-size: 14px;
+}
+
+.search-input:focus {
+    outline: none;
+    border-color: #1B2A4A;
+    box-shadow: 0 0 0 2px rgba(27, 42, 74, 0.1);
+}
+
+.clear-search-button {
+    border: none;
+    background: none;
+    font-size: 22px;
+    cursor: pointer;
+    margin-left: -45px;
+    z-index: 2;
+}
+
+
+/*  FILTER / SORT BUTTONS */
+
+.filter-button,
+.sort-button {
+    height: 44px;
+    padding: 0 16px;
+    border-radius: 8px;
+    border: 1px solid #d9dee7;
+    background: white;
+    cursor: pointer;
+    font-size: 14px;
+}
+
+.filter-button:hover,
+.sort-button:hover {
+    border-color: #1B2A4A;
+}
+
+.filter-button {
+    background: #1B2A4A;
+    color: white;
+}
+
+.filter-count {
+    margin-left: 8px;
+    background: white;
+    color: #1B2A4A;
+    border-radius: 50%;
+    padding: 2px 7px;
+    font-size: 12px;
+}
+
+
+/*  FILTER PANEL */
+
+.filter-panel {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 30px;
+    padding: 18px;
+    margin-bottom: 20px;
+    background: white;
+    border: 1px solid #d9dee7;
+    border-radius: 8px;
+}
+
+.filter-section {
+    display: flex;
+    flex-direction: column;
+}
+
+.filter-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: #64748b;
+    margin-bottom: 8px;
+}
+
+.filter-options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.filter-option {
+    padding: 7px 12px;
+    border-radius: 20px;
+    border: 1px solid #d9dee7;
+    background: white;
+    color: #475569;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.filter-option:hover {
+    border-color: #1B2A4A;
+}
+
+.filter-option.active {
+    background: #1B2A4A;
+    color: white;
+    border-color: #1B2A4A;
+}
+
+.filter-select {
+    padding: 8px 30px 8px 10px;
+    border: 1px solid #d9dee7;
+    border-radius: 8px;
+    background: white;
+    font-size: 14px;
+}
+
+.clear-filters-button {
+    margin-left: auto;
+    border: none;
+    background: none;
+    color: #64748b;
+    text-decoration: underline;
+    cursor: pointer;
+    font-size: 12px;
+}
+
+.clear-filters-button:hover {
+    color: #1B2A4A;
+}
+
+.applicant-row {
+    cursor: pointer;
+}
+
+.applicant-row:hover {
+    background: #f5f7fa;
+}
+
+
+/* APPLICANT TABLE*/
+
+.applicant-table-container {
+    background: white;
+    border: 1px solid #d9dee7;
+    border-radius: 8px;
+    overflow: hidden;
+}
+
+.applicant-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+}
+
+.applicant-table th {
+    text-align: left;
+    padding: 14px 18px;
+    border-bottom: 1px solid #e5e7eb;
+    color: #64748b;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.applicant-table td {
+    padding: 14px 18px;
+    border-bottom: 1px solid #f1f5f9;
+    color: #475569;
+}
+
+.applicant-table tbody tr:hover {
+    background: #f8fafc;
+}
+
+
+/* NO RESULTS after filtering table or no applicants on system yet*/
+
+.no-results {
+    padding: 60px 20px;
+    text-align: center;
+    color: #94a3b8;
+    font-size: 14px;
+}
+
+/*Applicant details*/
+

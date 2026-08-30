@@ -1,0 +1,82 @@
+"""
+application_service.py
+ 
+Manages Application (the applicant-to-program link + its lifecycle status),
+and assembles the export data the Decisions page needs to generate an
+outbound Decisions-<date>.xlsx (see import pipeline notes — that file's
+schema is Campus Id, Academic Plan, Last Name, First Name, Decision).
+ 
+Note: import_service has its own _get_or_create_application() helper —
+same known overlap flagged in applicant_service/mark_service, not resolved here.
+"""
+ 
+from app.models import Application, Applicant, ApplicationStatus
+from app.services import audit_service
+ 
+ 
+def get_application(db, application_id: int) -> Application | None:
+    return db.query(Application).get(application_id)
+ 
+ 
+def list_applications(db, program_id: int | None = None, status: ApplicationStatus | None = None) -> list[Application]:
+    q = db.query(Application)
+    if program_id is not None:
+        q = q.filter_by(program_id=program_id)
+    if status is not None:
+        q = q.filter_by(status=status)
+    return q.all()
+ 
+ 
+def update_status(db, application_id: int, new_status: ApplicationStatus, updated_by: int) -> Application:
+    """
+    Advances an application's lifecycle status (applied -> reviewed ->
+    decision_pending). Kept separate from a general update — same reasoning
+    as mark_service.verify_mark() being its own function rather than a field
+    in a generic update: a status transition is a deliberate action.
+    """
+    application = get_application(db, application_id)
+    if application is None:
+        raise ValueError(f"No application found with id {application_id}")
+ 
+    old_status = application.status
+    application.status = new_status
+    audit_service.log_change(db, "Application", application.id, "status", old_status, new_status, updated_by)
+    return application
+ 
+ 
+def export_decision_list(db, program_id: int) -> list[dict]:
+    """
+    Assembles the data for the outbound Decisions-<date>.xlsx export (see
+    import pipeline notes: this schema was confirmed by comparing the real
+    standalone Decisions file against the embedded Decisions sheet — Campus Id,
+    Academic Plan, Last Name, First Name, Decision).
+ 
+    Returns plain dicts, not an actual .xlsx file — building the spreadsheet
+    itself is a router/presentation concern (matching the xlsx skill), not
+    this service's job. This function's responsibility ends at "here's the
+    correct data, in the right shape."
+ 
+    Only includes applications that HAVE a decision — an application still
+    under_review with no AdmissionDecision yet isn't ready to export.
+    """
+    applications = (
+        db.query(Application)
+        .filter_by(program_id=program_id)
+        .join(Applicant, Application.applicant_id == Applicant.id)
+        .all()
+    )
+ 
+    rows = []
+    for application in applications:
+        if not application.decisions:
+            continue  # no decision recorded yet — not ready for export
+        latest_decision = max(application.decisions, key=lambda d: d.decision_date)
+        rows.append({
+            "Campus Id": application.applicant.student_number,
+            "Academic Plan": f"SH001{application.applicant.source.value.upper()}",  # matches real file format, e.g. "SH001CSC05"
+            "Last Name": application.applicant.last_name,
+            "First Name": application.applicant.first_name,
+            "Decision": latest_decision.decision_status.value,
+        })
+    return rows
+ 

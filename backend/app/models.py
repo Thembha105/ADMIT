@@ -1,5 +1,7 @@
 import enum
 from datetime import datetime, timezone
+from sqlalchemy.orm import relationship
+from app.database import Base
 
 from sqlalchemy import(
     Column,
@@ -11,99 +13,143 @@ from sqlalchemy import(
     DateTime,
     Enum,
     JSON,
+    Text,
     UniqueConstraint,
+    Table,
 )
-
-from sqlalchemy.orm import relationship
-
-from app.database import Base
 
 
 #ENUMS: fixed values which we use consistently
 
 class UserRole(str, enum.Enum):
-    ASMIN = "admin"
+    ADMIN = "admin"
     CONVENER = "convener"
-    COMMITTEE_MEMBER = "committe"\
+    COMMITTEE_MEMBER = "committe"
 
 class ApplicantPathway(str, enum.Enum):
     CSC05 = "csc05" #internal, UCT students
     CSC06 = "csc06" #external(non-UCT/international) students
 
-class ApplicationStatus(str, enum.Enum):
+class MarkSource(str, enum.Enum):#links with pathway.
+    UCT = "uct"  # From UCT/PeopleSoft (batch import)
+    EXTERNAL = "external"  # From external institution (manual entry)
+
+class MarkStatus(str, enum.Enum): #Verification state of an imported mark.
+    PENDING_VERIFICATION = "pending_verification"  # Just imported, awaiting review
+    VERIFIED = "verified"  # Admin/committee confirmed correctness
+    REJECTED = "rejected"  # Flagged as erroneous or suspicious
+
+class ApplicationStatus(str, enum.Enum):#for application life cycle
     APPLIED = "applied"
-    REVIEWING = "reviewing"
-    CONDITIONALLY_ACCEPTED = "conditionally_accepted"
-    ACCEPTED = "accepted"
-    REJECTED = "rejected"
+    REVIEWED = "reviewed"
+    DECISION_PENDING = "decision_pending"
+
+
+class DecisionStatus(str, enum.Enum):#final admission status
+     UNDER_REVIEW = "under_review"
+     CONDITIONALLY_ACCEPTED = "conditionally_accepted"
+     ACCEPTED = "accepted"
+     REJECTED = "rejected"
+
+class AuditActionType(str, enum.Enum):# Type of auditlog action
+    CREATE = "create"
+    UPDATE = "update"
+    DELETE = "delete"
+
+
 
 #CLASSES: entities represented within the database.
 
-class User(Base): #stores the three different users(admin, convener an committee members)
-    __tablename__ = "users"
 
+class User(Base):
+    """
+    Users of the ADMIT system.
+    
+    Represents admins, conveners, and committee members.
+    is_active tracks whether the user is currently part of the admissions process.
+    """
+    __tablename__ = "users"
+ 
     id = Column(Integer, primary_key=True, index=True)
     email = Column(String, unique=True, nullable=False, index=True)
+    username = Column(String, unique=True, nullable=False, index=True)
     hashed_password = Column(String, nullable=False)
     full_name = Column(String, nullable=False)
     role = Column(Enum(UserRole), nullable=False)
-    is_active = Column(Boolean, default=True, nullable=False)#to indicate if current user stil part of admissions or not?
-    created_at = Column(DateTime, default=datetime.now(timezone.utc), nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False)  # Is user still part of admissions?
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
  
-    audit_logs = relationship("AuditLog", back_populates="user") # User entity and Auditlog entity are related. user.id FK in auditlog
-
-
-class AuditLog(Base): #actions taken within ADMIT are stored here.
-    __tablename__ = "audit_logs"
+    # Relationships
+    audit_logs = relationship("AuditLog", back_populates="user")
+    criteria_set = relationship("Criteria", back_populates="set_by_user")
+    programs_convened = relationship("Program", back_populates="convener")  # Programs this user convenes (M:1 from Program)
  
-    id = Column(Integer, primary_key=True, index=True)
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
  
-    action = Column(String, nullable=False)# comments on update that happened e.g., update_criteria,delete application, etc.
-    entity_type = Column(String, nullable=False)# comments on which entity was affected? e.g., AdmissionCriteria, Applicant, etc.
-    entity_id = Column(Integer, nullable=True)
-    details = Column(JSON, nullable=True) # what changed, before/after
- 
-    timestamp = Column(DateTime, default=datetime.now(timezone.utc), nullable=False)
- 
-    user = relationship("User", back_populates="audit_logs")
-
-
-class Program(Base):#Particular program that one is applying to. For now, only builfing around CS honours , others to be added in the future.
+class Program(Base):
+    """
+    Degree programme for admission.
+    
+    For now, only CS Honours is active. Future programmes can be added without schema changes.
+    Each program has exactly one convener (M:1 — a convener can manage multiple programs,
+    but a program cannot have more than one convener).
+    """
     __tablename__ = "programs"
  
     id = Column(Integer, primary_key=True, index=True)
-    name = Column(String, nullable=False) #e.g, CS Honours
-    code = Column(String, unique=True, nullable=False)#particular course code.
-    is_active = Column(Boolean, default=True, nullable=False)
-    created_at = Column(DateTime, default=datetime.now(timezone.utc), nullable=False)
+    name = Column(String, nullable=False)  # e.g., "CS Honours"
+    code = Column(String, unique=True, nullable=False, index=True)  # e.g., "CSC3003S"
+    convener_id = Column(Integer, ForeignKey("users.id"), nullable=True)  # One convener per program
+    is_active = Column(Boolean, default=True, nullable=False)  # Is admission currently open?
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
  
-    criteria = relationship("AdmissionCriteria", back_populates="program")
+    # Relationships
+    criteria = relationship("Criteria", back_populates="program")
     applications = relationship("Application", back_populates="program")
-
-
-class AdmissionCriteria(Base):
-    __tablename__ = "admission_criteria"
+    convener = relationship("User", back_populates="programs_convened")
+ 
+ 
+class Criteria(Base):
+    """
+    Admission requirements/thresholds for a program.
+    
+    Single source of truth per program (backlog item 5).
+    Conveners set threshold_accept and threshold_reject to automatically rank applicants.
+    All changes logged to audit trail.
+    """
+    __tablename__ = "criteria"
  
     id = Column(Integer, primary_key=True, index=True)
     program_id = Column(Integer, ForeignKey("programs.id"), nullable=False)
-    pathway = Column(Enum(ApplicantPathway), nullable=False)  # CSC05 or CSC06
  
-    min_average = Column(Float, nullable=False)
-    available_spaces = Column(Integer, nullable=False)
-    weighting = Column(JSON, nullable=True)  # conveners descretion.
+    # Thresholds for automatic accept/reject
+    threshold_accept = Column(Float, nullable=False)  # Min average to accept
+    threshold_reject = Column(Float, nullable=False)  # Max average to reject (below = rejected)
  
-    updated_by = Column(Integer, ForeignKey("users.id"), nullable=True)#to track which user did this update in the unlikely case its needed.
-    updated_at = Column(DateTime, default=datetime.now(timezone.utc), onupdate=datetime.now(timezone.utc))
+    # Flexible weighting rules (e.g., "weight recent courses higher")
+    weighting_rules = Column(JSON, nullable=True)
  
+    # Audit trail: which convener set these?
+    set_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+ 
+    # Relationships
     program = relationship("Program", back_populates="criteria")
+    set_by_user = relationship("User", back_populates="criteria_set")
  
     __table_args__ = (
-        UniqueConstraint("program_id", "pathway", name="uq_criteria_program_pathway"),
-    )# You cannot have two admission-criteria records with the same program_id and pathway combination.
-
-
-class Applicant(Base): #record of prospective student.
+        UniqueConstraint("program_id", name="uq_criteria_per_program"),
+    )
+ 
+ 
+class Applicant(Base):
+    """
+    Prospective student record.
+    
+    Represents either an internal (CSC05) or external (CSC06) applicant.
+    source determines which mark table is used for ranking.
+    Motivation text comes from Microsoft Forms submission.
+    """
     __tablename__ = "applicants"
  
     id = Column(Integer, primary_key=True, index=True)
@@ -112,27 +158,260 @@ class Applicant(Base): #record of prospective student.
     last_name = Column(String, nullable=False)
     email = Column(String, nullable=True)
  
-    pathway = Column(Enum(ApplicantPathway), nullable=False)
-    average_score = Column(Float, nullable=True)
-    institution = Column(String, nullable=True) # for external applicants
+    # Pathway: are they internal or external?
+    source = Column(Enum(ApplicantPathway), nullable=False)
+    
+    # Institution (for external/CSC06 applicants)
+    institution = Column(String, nullable=True)
  
-    created_at = Column(DateTime, default=datetime.now(timezone.utc), nullable=False)
+    # External (CSC06) screening fields — populated only when source == CSC06.
+    # Mirrors the manual screening committee members currently do by hand
+    # (ITApplicationProcessing sheet: HasMinViableMarks, CorrectPrevDegree, DegreeCompleted).
+    has_min_viable_marks = Column(Boolean, nullable=True)  # Enough transcript info to assess at all?
+    correct_prev_degree = Column(Boolean, nullable=True)  # Is prior qualification an appropriate equivalent?
+    degree_completed = Column(Boolean, nullable=True)  # Has the prior qualification already been conferred?
  
+    # Motivation (from Microsoft Forms)
+    motivation_text = Column(Text, nullable=True)
+    motivation_submitted_at = Column(DateTime, nullable=True)
+    motivation_included_in_review = Column(Boolean, default=False)
+ 
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+ 
+    # Relationships
     applications = relationship("Application", back_populates="applicant")
+    marks = relationship("Mark", back_populates="applicant")
+    documents = relationship("ApplicantDocument", back_populates="applicant")
  
     __table_args__ = (
         UniqueConstraint("student_number", name="uq_applicant_student_number"),
-    )#No two applicants can share a student number.
-
-
-class InstitutionEquivalency(Base):#Used to have a baseline for external applicants 
-    __tablename__ = "institution_equivalencies"
+    )
+ 
+ 
+ 
+ 
+class Mark(Base):
+    """
+    Single consolidated mark table for both UCT and external sources.
+    
+    Why consolidated instead of separate tables?
+    - Reduces code duplication in criteria engine (single query, not branching logic)
+    - Easier reporting (UNION unnecessary, query once)
+    - Supports mixed data scenarios (applicant submits both UCT + external credentials)
+    - Simpler queries like "get all marks for applicant X"
+    
+    Field logic:
+    - source: "uct" or "external" — which table this originally came from
+    - course_id: only populated for UCT (e.g., "CSC2001F")
+    - course_name: only populated for external (e.g., "Calculus II")
+    - verified/status: verification flags (backlog item 4 — validate records)
+    - equivalency_adjustment: only for external marks
+    """
+    __tablename__ = "marks"
  
     id = Column(Integer, primary_key=True, index=True)
-    institution_name = Column(String, nullable=False)
-    adjustment_factor = Column(Float, nullable=False)
+    applicant_id = Column(Integer, ForeignKey("applicants.id"), nullable=False)
+ 
+    # Mark source: UCT (PeopleSoft import) or External (manual entry)
+    source = Column(Enum(MarkSource), nullable=False)
+ 
+    # Common fields
+    mark = Column(Float, nullable=False)  # The actual grade (0-100)
+    verified = Column(Boolean, default=False)  # Has someone confirmed this is correct?
+    status = Column(Enum(MarkStatus), nullable=True)  # For UCT: pending, verified, rejected
+ 
+    # UCT-specific (populated only if source == "uct")
+    course_id = Column(String, nullable=True)  # e.g., "CSC2001F", "CSC3002S"
+ 
+    # External-specific (populated only if source == "external")
+    course_name = Column(String, nullable=True)  # Student's course name from transcript
+    prev_institution = Column(String, nullable=True)  # Where they studied
+    equivalency_adjustment = Column(Float, default=1.0, nullable=False)  # Adjustment factor
+ 
+    # Audit trail
+    entered_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+ 
+    # Relationships
+    applicant = relationship("Applicant", back_populates="marks")
  
     __table_args__ = (
-        UniqueConstraint("institution_name", name="uq_institution_name"),
-    )#only one external institution considered. 
+        UniqueConstraint("applicant_id", "course_id", "source", name="uq_mark_per_course_per_source"),
+    )
+  
+ 
+class Application(Base):
+    """
+    Links an Applicant to a Program.
+    
+    Tracks high-level application lifecycle (applied → reviewed → decision_pending).
+    The actual admission decision (accepted/rejected) is in AdmissionDecision.
+    This split allows one Application to have multiple decisions over time as new marks arrive.
+    """
+    __tablename__ = "applications"
+ 
+    id = Column(Integer, primary_key=True, index=True)
+    applicant_id = Column(Integer, ForeignKey("applicants.id"), nullable=False)
+    program_id = Column(Integer, ForeignKey("programs.id"), nullable=False)
+ 
+    # Application status (not the same as decision_status)
+    status = Column(
+        Enum(ApplicationStatus),
+        default=ApplicationStatus.APPLIED,
+        nullable=False
+    )
+    is_late = Column(Boolean, default=False, nullable=False)  # Submitted after the deadline. Not a raw ASR field — Extracted's "Late" is computed (Application Date vs. cutoff), so this must be derived by import_service/application_service logic, not copied straight from a column.
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+ 
+    # Relationships
+    applicant = relationship("Applicant", back_populates="applications")
+    program = relationship("Program", back_populates="applications")
+    decisions = relationship("AdmissionDecision", back_populates="application")
+ 
+ 
+class AdmissionDecision(Base):
+    """
+    Final admission decision and reasoning.
+    
+    Separate from Application because one application can have multiple decisions:
+    - Aug 1: Decision 1 (pending more marks)
+    - Aug 15: Decision 2 (marks arrived, now accept)
+    - Sept 1: Decision 3 (criteria changed, re-evaluate)
+    
+    Records the decision, the reasoning, conditions, and when it was exported to ASR.
+    """
+    __tablename__ = "admission_decisions"
+ 
+    id = Column(Integer, primary_key=True, index=True)
+    application_id = Column(Integer, ForeignKey("applications.id"), nullable=False)
+ 
+    # Final decision
+    decision_status = Column(Enum(DecisionStatus), nullable=False)
+    decision_type = Column(String, nullable=True)  # "automated", "manual", "committee_vote"
+ 
+    # Why this decision?
+    decision_reason = Column(Text, nullable=True)  # e.g., "ranked #3, average 75.67"
+    condition_text = Column(Text, nullable=True)  # e.g., "conditional on final transcript"
+ 
+    # When was it made and exported?
+    decision_date = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+    exported_at = Column(DateTime, nullable=True)  # When sent to ASR
+ 
+    # Relationships
+    application = relationship("Application", back_populates="decisions")
+ 
+ 
+class AuditLog(Base):
+    """
+    Field-level audit trail of all system changes.
+    
+    Every create/update/delete is logged with who did it, what changed, old value, new value.
+    Supports full audit trail for backlog item 5 (convener changes) and item 6 (incremental updates).
+    """
+    __tablename__ = "audit_logs"
+ 
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)  # Who made the change?
+ 
+    # What changed?
+    table_name = Column(String, nullable=False)  # "Applicant", "Mark", "AdmissionDecision", etc.
+    field_changed = Column(String, nullable=False)  # "mark", "status", "threshold_accept", etc.
+    action_type = Column(Enum(AuditActionType), nullable=False)  # CREATE, UPDATE, DELETE
+ 
+    # Which record?
+    record_id = Column(Integer, nullable=False)  # PK of the changed record
+ 
+    # Before/after
+    old_value = Column(Text, nullable=True)  # Previous value
+    new_value = Column(Text, nullable=True)  # New value
+ 
+    # When?
+    timestamp = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+ 
+    # Relationships
+    user = relationship("User", back_populates="audit_logs")
+ 
+ 
+class ApplicantDocument(Base):
+    """
+    Metadata for applicant documents stored in Supabase Storage.
+    
+    Actual PDFs/files are stored in object storage (not in PostgreSQL).
+    This table tracks the metadata and links to the storage location.
+    Supports backlog item 2 (upload/view interfaces per role).
+    """
+    __tablename__ = "applicant_documents"
+ 
+    id = Column(Integer, primary_key=True, index=True)
+    applicant_id = Column(Integer, ForeignKey("applicants.id"), nullable=False)
+ 
+    # Document metadata
+    document_type = Column(String, nullable=False)  # "transcript", "id_copy", "degree_cert"
+    filename = Column(String, nullable=False)  # Original filename
+    
+    # Path in Supabase Storage bucket
+    storage_path = Column(String, nullable=False)  # e.g., "applicants/123/transcript.pdf"
+    
+    # When was it uploaded?
+    uploaded_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+ 
+    # Relationships
+    applicant = relationship("Applicant", back_populates="documents")
+ 
+    __table_args__ = (
+        UniqueConstraint("applicant_id", "document_type", name="uq_applicant_doc_type"),
+    )
 
+
+class ImportBatch(Base):
+     """
+     Record of a single import run (backlog: import history / auditability).
+  
+     Without this, a completed import only leaves scattered AuditLog rows (one per
+     field changed) with no single record of "this import ran, from these files,
+     with this outcome." ImportBatch persists the summary import_service.import_snapshot()
+     already computes (see ImportResult), so the Import page can show history —
+     not just the result of the import that just ran.
+     """
+     __tablename__ = "import_batches"
+  
+     id = Column(Integer, primary_key=True, index=True)
+     imported_by_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+     program_id = Column(Integer, ForeignKey("programs.id"), nullable=False)
+  
+     # What was uploaded
+     filenames = Column(JSON, nullable=False)  # e.g. ["ASR_October_2022.xlsx", "UCT_Marks_Dec.xlsx"]
+     sheets_detected = Column(JSON, nullable=True)  # e.g. ["ASR_October_2022.xlsx:ASR (asr)", ...]
+     unrecognized_sheets = Column(JSON, nullable=True)  # sheets that couldn't be identified — surfaced, not silently dropped
+  
+     # Outcome summary (mirrors import_service.ImportResult)
+     applicants_created = Column(Integer, default=0, nullable=False)
+     applicants_updated = Column(Integer, default=0, nullable=False)
+     applications_created = Column(Integer, default=0, nullable=False)
+     marks_created = Column(Integer, default=0, nullable=False)
+     marks_updated = Column(Integer, default=0, nullable=False)
+     rows_skipped = Column(Integer, default=0, nullable=False)
+     flagged_count = Column(Integer, default=0, nullable=False)  # count of deduplicate() flags raised
+  
+     imported_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+  
+     # Relationships
+     imported_by = relationship("User")
+     program = relationship("Program")
+class InstitutionEquivalency(Base):   
+     """
+     Lookup table for per-institution mark adjustment (CSC06 only).
+     
+     Used to normalize marks from different institutions to UCT standards.
+     e.g., Institution A marks are typically inflated 5%, so adjustment_factor = 0.95
+     """
+     __tablename__ = "institution_equivalencies"
+  
+     id = Column(Integer, primary_key=True, index=True)
+     institution_name = Column(String, nullable=False)  # e.g., "University of Ghana"
+     adjustment_factor = Column(Float, nullable=False)  # e.g., 0.95 (apply 5% reduction)
+  
+     __table_args__ = (
+         UniqueConstraint("institution_name", name="uq_institution_name"),
+     )

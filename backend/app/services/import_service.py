@@ -81,7 +81,6 @@ class ImportResult:
 
 # SHEET DETECTION:
 
-
 """
 Header fingerprints used to identify a sheet's data type regardless of
 which file it arrived in. Only the first few required columns are checked,

@@ -5,23 +5,12 @@ import Dashboard from "./pages/Dashboard";
 import Applicants from "./pages/Applicants";
 import ApplicantDetails from "./pages/ApplicantDetails";
 import ASRImport from "./pages/ASRImport";
-<<<<<<< HEAD
 import Decisions from "./pages/Decisions";
 import Criteria from "./pages/Criteria";
-=======
 import type { Role } from "./types";
-//import Decisions from "./pages/Decisions";
 
-<<<<<<< HEAD
->>>>>>> 12f0298 (updated role-based access)
-
-=======
-//
->>>>>>> 4dffdf8 (modified app.tsx)
 interface ProtectedRouteProps {
-    //current users role or no role = no login
     role: Role | null;
-    //list of roles permitted
     allowedRoles?: Role[];
     children: React.ReactNode;
 }
@@ -41,35 +30,39 @@ function App() {
 
     return (
         <Routes>
-<<<<<<< HEAD
-          <Route path="/" element ={<Login/>} />
-          <Route path="/dashboard" element ={<Dashboard/>} /> 
-          <Route path="/applicants" element ={<Applicants/>} />
-          <Route path="/applicants/:campusID" element={<ApplicantDetails />} />
-          <Route path="/asr-import" element ={<ASRImport/>} />
+          <Route path="/" element={<Login onLogin={setRole}/>} />
 
-          <Route path="/decisions" element ={<Decisions/>}/>
-          <Route path="/criteria" element={<Criteria />} />
-=======
-          <Route path="/" element ={<Login onLogin={setRole}/>} />
-
-          <Route path="/dashboard" element ={<ProtectedRoute role={role}>
+          {/* Dashboard - All authenticated users */}
+          <Route path="/dashboard" element={<ProtectedRoute role={role}>
                                                  <Dashboard role={role as Role}/> 
                                             </ProtectedRoute>} /> 
-           <Route path="/applicants" element ={<ProtectedRoute role={role}>
+          
+          {/* Applicants - All authenticated users */}
+          <Route path="/applicants" element={<ProtectedRoute role={role}>
                                                  <Applicants role={role as Role}/> 
                                             </ProtectedRoute>} /> 
-           <Route path="/applicants/:campusID" element ={<ProtectedRoute role={role}>
+          
+          {/* Applicant Details - All authenticated users */}
+          <Route path="/applicants/:campusID" element={<ProtectedRoute role={role}>
                                                  <ApplicantDetails role={role as Role}/> 
-                                            </ProtectedRoute>} />                                 
-            <Route path="/asr-import" element ={<ProtectedRoute role={role} allowedRoles={["admin"]}>
+                                            </ProtectedRoute>} />
+          
+          {/* ASR Import - Admin only */}
+          <Route path="/asr-import" element={<ProtectedRoute role={role} allowedRoles={["admin"]}>
                                                  <ASRImport role={role as Role}/> 
                                             </ProtectedRoute>} /> 
-            {/*<Route path="/decisions" element ={<Decisions/>}/>*/}
->>>>>>> 12f0298 (updated role-based access)
+          
+          {/* Criteria - All authenticated users can view, but convenor can edit */}
+          <Route path="/criteria" element={<ProtectedRoute role={role}>
+                                                 <Criteria role={role as Role}/> 
+                                            </ProtectedRoute>} />
+          
+          {/* Decisions - Admin, convenor, and committee can access */}
+          <Route path="/decisions" element={<ProtectedRoute role={role} allowedRoles={["admin", "convenor", "committee"]}>
+                                                 <Decisions role={role as Role}/> 
+                                            </ProtectedRoute>} />
         </Routes>
     );
-   
 }
 
 export default App;

@@ -43,34 +43,7 @@ function Dashboard({ role }: DashboardProps) {
             {/*sidebar*/}
             
 
-<<<<<<< HEAD
-                <NavLink to="/dashboard" className="sidebar-item active">
-                    Dashboard
-                </NavLink>
-
-                <NavLink to="/applicants" className="sidebar-item">
-                    Applicants
-                </NavLink>
-
-                <NavLink to="/asr-import" className="sidebar-item">
-                    ASR Import
-                </NavLink>
-
-                <NavLink to="/criteria" className="sidebar-item">
-                    Criteria
-                </NavLink>
-
-                <NavLink to="/decisions" className="sidebar-item">
-                    Decisions
-                </NavLink>
-
-                <NavLink to="/" className="sidebar-item" >
-                    Logout
-                </NavLink>
-            </aside>
-=======
             <Sidebar role={role} active="dashboard" />
->>>>>>> 12f0298 (updated role-based access)
 
             {/*Main content that is displayed on dashboard*/}
             <main className="Main">

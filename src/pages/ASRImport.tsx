@@ -149,25 +149,7 @@ function ASRImport({ role }: ASRImportProps) {
 
             {/* MAIN CONTENT */}
 
-<<<<<<< HEAD
-                <NavLink to="/criteria" className="sidebar-item">
-                    Criteria
-                </NavLink>
-
-                <NavLink to="/decisions" className="sidebar-item">
-                    Decisions
-                </NavLink>
-
-                <NavLink to="/" className="sidebar-item">
-                    Logout
-                </NavLink>
-            
-            </aside>
-
-            <main className="Main">
-=======
             <main className="main">
->>>>>>> 12f0298 (updated role-based access)
 
                 <h1>ASR Import</h1>
 

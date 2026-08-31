@@ -19,3 +19,15 @@ export const canVote = (role: Role | null): boolean => {
 export const canDecide = (role: Role | null): boolean => {
     return role === "convenor" || role === "committee";
 };
+
+export const canViewCriteria = (role: Role | null): boolean => {
+    return role === "admin" || role === "convenor" || role === "committee";
+};
+
+export const canEditCriteria = (role: Role | null): boolean => {
+    return role === "convenor";
+};
+
+export const canViewDecisions = (role: Role | null): boolean => {
+    return role === "admin" || role === "convenor" || role === "committee";
+};

@@ -80,40 +80,8 @@ function ApplicantDetails({ role }: ApplicantDetailsProps) {
 
     return (
         <div className="app">
-<<<<<<< HEAD
-            {/* Sidebar section */}
-            <aside className="sidebar">
-                <h2>ADMIT</h2>
-                   
-                    <NavLink to="/dashboard" className="sidebar-item">
-                        Dashboard
-                    </NavLink>
-    
-                    <NavLink to="/applicants" className="sidebar-item active">
-                        Applicants
-                    </NavLink>
-    
-                    <NavLink to="/asr-import" className="sidebar-item">
-                        ASR Import
-                    </NavLink>
-                    
-                    <NavLink to="/criteria" className="sidebar-item">
-                        Criteria
-                    </NavLink>
-    
-                    <NavLink to="/decisions" className="sidebar-item">
-                        Decisions
-                    </NavLink>
-    
-                    <NavLink to="/" className="sidebar-item">
-                        Logout
-                    </NavLink>
-
-            </aside>
-=======
             {/* Sidebar */}
             <Sidebar role={role} active="applicants" />
->>>>>>> 12f0298 (updated role-based access)
 
             {/* Main section */}
             <main className="main">

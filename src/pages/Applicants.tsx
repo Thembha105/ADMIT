@@ -55,7 +55,29 @@ const APPLICANTS: Applicant[] = [
         state: "Reviewed",
         decision: "Rejected",
         applicationStatus: "2026-06-12"
-    }
+    },
+
+    {
+        campusID: "JANSMI201",
+        name: "Jane",
+        surname: "Smith",
+        academicPlan: "SH001CSC06",
+        avg: 85,
+        state: "Reviewed",
+        decision: "Firm Offer",
+        applicationStatus: "2026-06-12"
+    },
+
+    {
+        campusID: "JONADS001",
+        name: "John",
+        surname: "Adams",
+        academicPlan: "SH001CSC05",
+        avg: 72,
+        state: "Reviewed",
+        decision: "Conditional Offer",
+        applicationStatus: "2026-06-12"
+    },
 ];
 
 
@@ -197,42 +219,7 @@ function Applicants({ role }: ApplicantsProps) {
 
             {/* Sidebar */}
 
-<<<<<<< HEAD
-            <aside className="sidebar">
-
-                <h2>ADMIT</h2>
-
-
-               <NavLink to="/dashboard" className="sidebar-item">
-                    Dashboard
-                </NavLink>
-
-                <NavLink to="/applicants" className="sidebar-item active">
-                    Applicants
-                </NavLink>
-
-                <NavLink to="/asr-import" className="sidebar-item">
-                    ASR Import
-                </NavLink>
-                
-                <NavLink to="/criteria" className="sidebar-item">
-                    Criteria
-                </NavLink>
-
-                <NavLink to="/decisions" className="sidebar-item">
-                    Decisions
-                </NavLink>
-
-                <NavLink to="/" className="sidebar-item">
-                    Logout
-                </NavLink>
-
-
-
-            </aside>
-=======
             <Sidebar role={role} active="applicants" />
->>>>>>> 12f0298 (updated role-based access)
 
 
             {/* Main content displayed on page */}

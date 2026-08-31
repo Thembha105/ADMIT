@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
-import { NavLink, useNavigate } from "react-router-dom";
 import "../index.css";
+import Sidebar from "../components/Sidebar";
+import type { Role } from "../types";
 
 // Decision type
 type Decision = {
@@ -9,6 +10,10 @@ type Decision = {
     programme: string;
     decision: string;
 };
+
+interface DecisionsProps {
+    role: Role;
+}
 
 // Dummy data where API will replace with real data
 const DECISIONS: Decision[] = [
@@ -47,9 +52,6 @@ const DECISIONS: Decision[] = [
         decision: "Conditional Offer"
     },
     
-
-    
-
 ];
 
 // Filter options
@@ -65,7 +67,11 @@ const PROGRAMMES = [
     "CSC06"
 ];
 
-function Decisions() {
+function Decisions({ role }: DecisionsProps) {
+    
+    // Only admin can export decisions
+    const canExport = role === "admin";
+    
     const [searchDecision, setSearchDecision] = useState("");
     const [activeDecisions, setActiveDecisions] = useState<string[]>([]);
     const [programme, setProgramme] = useState("All programmes");
@@ -138,38 +144,19 @@ function Decisions() {
         sortDesc
     ]);
 
-    const navigate = useNavigate();
+    // Handle export - only admin can do it
+    function handleExport() {
+        if (!canExport) {
+            alert("You don't have permission to export decisions.");
+            return;
+        }
+        setShowExport(true);
+    }
 
     return (
         <div className="app">
             {/* Sidebar section */}
-            <aside className="sidebar">
-                <h2>ADMIT</h2>
-
-                <NavLink to="/dashboard" className="sidebar-item">
-                    Dashboard
-                </NavLink>
-
-                <NavLink to="/applicants" className="sidebar-item">
-                    Applicants
-                </NavLink>
-
-                <NavLink to="/asr-import" className="sidebar-item">
-                    ASR Import
-                </NavLink>
-
-                <NavLink to="/criteria" className="sidebar-item">
-                    Criteria
-                </NavLink>
-
-                <NavLink to="/decisions" className="sidebar-item active">
-                    Decisions
-                </NavLink>
-
-                <NavLink to="/" className="sidebar-item">
-                    Logout
-                </NavLink>
-            </aside>
+            <Sidebar role={role} active="decisions" />
 
             {/* Main content */}
             <main className="Main">
@@ -373,15 +360,21 @@ function Decisions() {
                             )}
                         </div>
 
-                        {/* Export button */}
+                        {/* Export button - only show for admin */}
                         <div className="export-button-container">
-                            <button
-                                type="button"
-                                className="btn-primary"
-                                onClick={() => setShowExport(true)}
-                            >
-                                Generate Decision Export
-                            </button>
+                            {canExport ? (
+                                <button
+                                    type="button"
+                                    className="btn-primary"
+                                    onClick={handleExport}
+                                >
+                                    Generate Decision Export
+                                </button>
+                            ) : (
+                                <p className="permission-info">
+                                    Only admin can export decisions.
+                                </p>
+                            )}
                         </div>
                     </>
                 ) : (
@@ -403,7 +396,7 @@ function Decisions() {
 
                                 <div className="export-file">
                                     <p className="export-filename">
-                                        📄 Decisions-2026-08-30.xlsx
+                                        📄 Decisions-{new Date().toISOString().split('T')[0]}.xlsx
                                     </p>
                                 </div>
 
@@ -411,7 +404,7 @@ function Decisions() {
                                     type="button"
                                     className="btn-primary"
                                     onClick={() =>
-                                        alert("Downloading Decisions-2026-08-30.xlsx")
+                                        alert(`Downloading Decisions-${new Date().toISOString().split('T')[0]}.xlsx`)
                                     }
                                 >
                                     Download

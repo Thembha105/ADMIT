@@ -1,31 +1,53 @@
 import  {useState} from "react";
 import { useNavigate } from "react-router-dom";
 import "../index.css";
+import type { Role } from "../types";
 
 
+interface LoginProps {
+    onLogin: (role: Role) => void;
+}
 
-function Login() {
+
+function Login({ onLogin }: LoginProps) {
+    //variables declared
     const[email, setEmail] = useState("");
     const[password, setPassword] = useState("");
 
     const navigate = useNavigate();
 
+    
     function handleLogin() {
-        //Dummy email and password to show login process
+        let role: Role | null = null;
+
+        //Dummy email and password to show login process for roles
         if (email === "admin@admit.com" && password === "admin123") {
-            navigate("/dashboard");
-        } else {
+            role = "admin";
+            
+        }
+       
+        else if (email === "convenor@admit.com" && password === "convenor123") {
+            role="convenor";
+        } 
+
+        else if (email === "committee@admit.com" && password === "committee123") {
+            role ="committee";
+        } 
+        
+        else {
             alert("Incorrect email or password");
+            return;
         }
 
-    }
-    
-    function processLogin() {
-        console.log("Email:", email)
-        console.log("Password:", password)
-    }
+        //role stored so rest of navigation/app knows user logged in
+        onLogin(role);
 
-    
+        //after successful login
+        navigate("/dashboard");
+
+
+    }
+  
 
     return (
         <div className = "login-page">

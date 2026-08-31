@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.dependencies import get_current_user, require_role
+from app.dependencies import get_current_user, require_permission
 from app.models import UserRole, DecisionStatus
 from app.services import decision_service, audit_service
 from app.schemas.decision import DecisionCreate, DecisionResponse
@@ -116,7 +116,7 @@ def get_program_decisions(
 def create_decision(
     data: DecisionCreate,
     db: Session = Depends(get_db),
-    current_user=Depends(require_role(UserRole.CONVENER, UserRole.COMMITTEE_MEMBER)),
+    current_user=Depends(require_permission("record_decision")),
 ):
     """
     Record a new decision for an application (manual or override).
@@ -152,14 +152,8 @@ def create_decision(
         )
         
         audit_service.log_change(
-            db=db,
-            table_name="AdmissionDecision",
-            record_id=decision.id,
-            field_changed="decision_status",
-            old_value="pending",
-            new_value=str(data.decision_status),
-            action_type="create",
-            user_id=current_user.id,
+            db, "AdmissionDecision", decision.id, "decision_status",
+            None, data.decision_status, current_user.id,
         )
         
         db.commit()
@@ -180,7 +174,7 @@ def create_decision(
 def export_decisions(
     program_id: int,
     db: Session = Depends(get_db),
-    current_user=Depends(require_role(UserRole.ADMIN)),
+    current_user=Depends(require_permission("export_decisions")),
 ):
     """
     Export all finalized decisions to ASR-compatible format (Excel/CSV).
@@ -213,18 +207,6 @@ def export_decisions(
             exported_by=current_user.id,
         )
         
-        # Log the export itself as an audit event
-        audit_service.log_change(
-            db=db,
-            table_name="AdmissionDecision",
-            record_id=program_id,
-            field_changed="exported_at",
-            old_value=None,
-            new_value="exported",
-            action_type="update",
-            user_id=current_user.id,
-        )
-        
         db.commit()
         return export_result
     except ValueError as e:
@@ -243,7 +225,7 @@ def export_decisions(
 def get_ranked_applicants_for_decision(
     program_id: int,
     db: Session = Depends(get_db),
-    current_user=Depends(require_role(UserRole.CONVENER, UserRole.COMMITTEE_MEMBER)),
+    current_user=Depends(require_permission("view_all")),
 ):
     """
     Fetch all applicants for a program, ranked by average mark (highest first).

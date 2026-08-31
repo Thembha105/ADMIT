@@ -43,11 +43,15 @@ function ASRImport() {
                     ASR Import
                 </NavLink>
 
+                <NavLink to="/criteria" className="sidebar-item">
+                    Criteria
+                </NavLink>
+
                 <NavLink to="/decisions" className="sidebar-item">
                     Decisions
                 </NavLink>
 
-                <NavLink to="/login" className="sidebar-item">
+                <NavLink to="/" className="sidebar-item">
                     Logout
                 </NavLink>
             

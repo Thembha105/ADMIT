@@ -1,6 +1,9 @@
 import { useMemo, useState } from "react";
-import { NavLink, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import "../index.css";
+import Sidebar from "../components/Sidebar";
+import type {Role} from "../types";
+
 
 
 // Applicant attribute type
@@ -15,6 +18,9 @@ type Applicant = {
     applicationStatus: string;
 };
 
+interface ApplicantsProps {
+    role: Role;
+}
 
 // Dummy data where API will replace with real data
 const APPLICANTS: Applicant[] = [
@@ -67,8 +73,8 @@ const STATUSES = [
 
 
 // Where the applicant page starts
-function Applicants() {
-
+function Applicants({ role }: ApplicantsProps) {
+    //all initialised variables
     const [searchApplicant, setSearchApplicant] = useState("");
 
     const [activeStatuses, setActiveStatuses] =
@@ -189,8 +195,9 @@ function Applicants() {
 
         <div className="app">
 
-            {/* Sidebar section */}
+            {/* Sidebar */}
 
+<<<<<<< HEAD
             <aside className="sidebar">
 
                 <h2>ADMIT</h2>
@@ -223,6 +230,9 @@ function Applicants() {
 
 
             </aside>
+=======
+            <Sidebar role={role} active="applicants" />
+>>>>>>> 12f0298 (updated role-based access)
 
 
             {/* Main content displayed on page */}
@@ -481,7 +491,7 @@ function Applicants() {
 
                                     <tr 
                                         key={applicant.campusID}
-                                        onClick={() => navigate("/applicants/${applicants.campusID}")}
+                                        onClick={() => navigate(`/applicants/${applicant.campusID}`)}
                                         className="applicant-row"
                                     
                                     >

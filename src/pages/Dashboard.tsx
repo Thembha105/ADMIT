@@ -1,11 +1,15 @@
-import React, {useState, useEffect} from "react";
-import { NavLink } from "react-router-dom";
+import {useState, useEffect} from "react";
 import "../index.css";
+import Sidebar from "../components/Sidebar";
+import type { Role } from "../types";
 
+interface DashboardProps {
+    role: Role;
+}
 
-function Dashboard() {
+function Dashboard({ role }: DashboardProps) {
 
-    //stats on current applicants etc displayed on dashboard
+    //initialises stats
    const[stats, setStats] = useState({
         total: 0,
         internal: 0,
@@ -36,12 +40,10 @@ function Dashboard() {
     return (
      <div className="app">
 
-            {/*sidebar area*/}
-            {/*Nav instead of div allows for navigation to different pages*/}
-            <aside className="sidebar"> 
+            {/*sidebar*/}
             
-                <h2>ADMIT</h2>
 
+<<<<<<< HEAD
                 <NavLink to="/dashboard" className="sidebar-item active">
                     Dashboard
                 </NavLink>
@@ -66,6 +68,9 @@ function Dashboard() {
                     Logout
                 </NavLink>
             </aside>
+=======
+            <Sidebar role={role} active="dashboard" />
+>>>>>>> 12f0298 (updated role-based access)
 
             {/*Main content that is displayed on dashboard*/}
             <main className="Main">
@@ -75,7 +80,7 @@ function Dashboard() {
         
                 <p className="page-subtitle">Overview of current admissions stats</p>
 
-                {/*Actual stats displayed on dashboard*/}
+                {/*Stats displayed on dashboard*/}
                 <div className="dashboard-grid">
 
                     <div className="dashboard-card">
@@ -88,12 +93,12 @@ function Dashboard() {
                         <p className="dashboard-value">{stats.internal}</p>
                     </div>
 
-                    {/* Will be out of scope for initial prototype
+                    
                     <div className="dashboard-card">
                         <p className="dashboard-label">External Applicants</p>
                         <p className="dashboard-value">{stats.external}</p>
                     </div>
-                    */}
+                
                     
                     <div className="dashboard-card">
                         <p className="dashboard-label">Reviewed Applications</p>

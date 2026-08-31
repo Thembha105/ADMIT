@@ -12,10 +12,16 @@ import Criteria from "./pages/Criteria";
 import type { Role } from "./types";
 //import Decisions from "./pages/Decisions";
 
+<<<<<<< HEAD
 >>>>>>> 12f0298 (updated role-based access)
 
+=======
+//
+>>>>>>> 4dffdf8 (modified app.tsx)
 interface ProtectedRouteProps {
+    //current users role or no role = no login
     role: Role | null;
+    //list of roles permitted
     allowedRoles?: Role[];
     children: React.ReactNode;
 }

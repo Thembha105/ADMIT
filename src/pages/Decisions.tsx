@@ -12,36 +12,44 @@ type Decision = {
 
 // Dummy data where API will replace with real data
 const DECISIONS: Decision[] = [
+
     {
-        campusID: "ABC001",
-        applicant: "Jane Smith",
+        campusID: "GMDAYA001",
+        applicant: "Ayanda Gumede",
         programme: "CSC05",
+        decision: "Accepted",
+    },
+    
+    {
+        campusID: "MLKRAN020",
+        applicant: "Ranjeet Ndlovu",
+        programme: "CSC05",
+        decision: "Under Review"
+    },
+    
+    {
+        campusID: "MHLPOR003",
+        applicant: "Portia Mahalaba",
+        programme: "CSC06",
+        decision: "Rejected",
+    },
+    
+    {
+        campusID: "JANSMI201",
+        applicant: "Jane Smith",
+        programme: "CSC06",
         decision: "Firm Offer"
     },
     {
-        campusID: "ABC002",
+        campusID: "JONADS001",
         applicant: "John Adams",
         programme: "CSC05",
         decision: "Conditional Offer"
     },
-    {
-        campusID: "ABC003",
-        applicant: "Sarah Jones",
-        programme: "CSC06",
-        decision: "Deny: Not competitive"
-    },
-    {
-        campusID: "ABC004",
-        applicant: "Michael Brown",
-        programme: "CSC05",
-        decision: "Deny: requirements not met"
-    },
-    {
-        campusID: "ABC005",
-        applicant: "Emma Wilson",
-        programme: "CSC06",
-        decision: "Firm Offer"
-    }
+    
+
+    
+
 ];
 
 // Filter options

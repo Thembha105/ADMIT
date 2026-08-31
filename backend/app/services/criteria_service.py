@@ -1,3 +1,6 @@
+#Themba Shongwe
+#SHNTHE021
+
 """
 criteria_service.py
  
@@ -112,6 +115,106 @@ def update_criteria(
                 db, "Criteria", criteria.id, field_name, getattr(criteria, field_name), new_value, updated_by,
             )
             setattr(criteria, field_name, new_value)
- 
+
     return criteria
- 
+
+
+def recalculate_all_decisions(db, program_id: int, triggered_by: int | None = None) -> list:
+    """
+    Re-runs classification for every application in this program against the
+    (just-updated) criteria, and records a new AdmissionDecision wherever the
+    classification changed. Called by the criteria router right after
+    update_criteria() — changing a threshold can silently invalidate every
+    prior "accepted"/"rejected" call, so this makes that re-evaluation
+    automatic rather than relying on someone remembering to re-run it by hand.
+
+    Only ADDS a decision when the classification differs from the current
+    latest one — an application whose average was never close to the old
+    threshold and isn't close to the new one either gets no new decision
+    row, keeping the AdmissionDecision history meaningful rather than one
+    new entry per application on every threshold tweak.
+
+    Local imports (not at module top) because ranking_service and
+    decision_service both import criteria_service already — importing them
+    back at module load time would be a circular import. Deferring the
+    import to call time breaks the cycle since by then all modules have
+    finished loading.
+    """
+    from app.services import application_service, decision_service, ranking_service
+    from app.models import DecisionStatus
+
+    applications = application_service.list_applications(db, program_id=program_id)
+    updated = []
+
+    classification_to_status = {
+        "accept": DecisionStatus.ACCEPTED,
+        "reject": DecisionStatus.REJECTED,
+        "borderline": DecisionStatus.UNDER_REVIEW,
+    }
+
+    for application in applications:
+        classification = ranking_service.classify_applicant(db, application.applicant_id, program_id)
+        new_status = classification_to_status.get(classification)
+        if new_status is None:
+            continue  # no_criteria / no_verified_marks — nothing to record yet
+
+        latest = decision_service.get_latest_decision(db, application.id)
+        if latest is not None and latest.decision_status == new_status:
+            continue  # unchanged — don't add a redundant decision row
+
+        decision = decision_service.record_decision(
+            db, application.id, new_status, "automated",
+            f"recalculated after criteria change (classification: {classification})",
+            None, triggered_by,
+        )
+        updated.append(decision)
+
+    return updated
+
+
+def get_ranking_preview(db, program_id: int) -> dict:
+    """
+    Shows a convener what different thresholds WOULD do, before committing to
+    one — backs the "ranking preview" panel on the Criteria page. Sweeps a
+    fixed set of candidate thresholds rather than every possible value; a
+    convener picking a threshold cares about a handful of round numbers
+    (70, 72, 75...), not a continuous curve.
+    """
+    from app.services import application_service, mark_service
+
+    applications = application_service.list_applications(db, program_id=program_id)
+    applicant_ids = [a.applicant_id for a in applications]
+
+    averages = [
+        avg for avg in (mark_service.calculate_average(db, aid) for aid in applicant_ids)
+        if avg is not None
+    ]
+
+    if not averages:
+        return {
+            "average_min": None, "average_max": None,
+            "applicants_total": len(applicant_ids), "thresholds": [],
+        }
+
+    candidate_thresholds = sorted({round(t, 1) for t in
+        [min(averages), 60, 65, 70, 72, 75, 80, max(averages)] if min(averages) <= t <= max(averages)})
+
+    threshold_rows = []
+    for accept_t in candidate_thresholds:
+        reject_t = accept_t - 15  # mirrors the typical accept/reject gap conveners use; adjustable per-program via Criteria itself
+        accept_count = sum(1 for a in averages if a >= accept_t)
+        reject_count = sum(1 for a in averages if a <= reject_t)
+        borderline_count = len(averages) - accept_count - reject_count
+        threshold_rows.append({
+            "threshold": accept_t,
+            "accept_count": accept_count,
+            "borderline_count": borderline_count,
+            "reject_count": reject_count,
+        })
+
+    return {
+        "average_min": min(averages),
+        "average_max": max(averages),
+        "applicants_total": len(applicant_ids),
+        "thresholds": threshold_rows,
+    }

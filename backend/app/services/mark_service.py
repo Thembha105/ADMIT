@@ -1,4 +1,5 @@
-
+#Themba Shongwe
+#SHNTHE021
 
 """
 mark_service.py
@@ -99,16 +100,136 @@ def calculate_average(db, applicant_id: int) -> float | None:
     if not verified:
         return None
     return sum(m.mark * m.equivalency_adjustment for m in verified) / len(verified)
- 
 
 
+def get_applicant_marks(db, applicant_id: int) -> list[Mark]:
+    """
+    ALL marks for an applicant regardless of verification status — used by
+    Applicant Details, where a convener needs to see and verify pending marks,
+    not just the already-verified ones get_verified_marks() deliberately
+    restricts itself to (see this module's docstring on why that split exists).
+    """
+    return db.query(Mark).filter_by(applicant_id=applicant_id).all()
 
 
+def get_marks_by_source(db, applicant_id: int, source: MarkSource) -> list[Mark]:
+    """Marks for one applicant from one pathway only (UCT or external)."""
+    return db.query(Mark).filter_by(applicant_id=applicant_id, source=source).all()
 
 
+def create_mark(db, data, created_by: int) -> Mark:
+    """
+    Thin adapter from a MarkCreate schema object to add_mark()'s individual
+    keyword arguments — exists because the marks router passes a parsed
+    Pydantic object (`data`), while add_mark() takes plain fields (matching
+    how import_service and every other caller already uses it). Rather than
+    change add_mark()'s signature for one caller, this adapts at the boundary.
+    """
+    return add_mark(
+        db,
+        applicant_id=data.applicant_id,
+        source=data.source,
+        mark=data.mark,
+        course_id=data.course_id,
+        course_name=data.course_name,
+        prev_institution=data.prev_institution,
+        equivalency_adjustment=data.equivalency_adjustment,
+        created_by=created_by,
+    )
 
 
+def import_uct_marks(db, file_bytes: bytes, filename: str, imported_by: int) -> dict:
+    """
+    Standalone single-file UCT marks import (as opposed to import_service's
+    bundled-workbook import, which handles UCTMarks alongside ASR/ITProcessing/
+    Motivations in one snapshot). This is the "just marks, on their own" path —
+    e.g. a mid-cycle marks-only refresh from PeopleSoft between full ASR imports.
+
+    Reuses import_service's existing sheet parser and upsert logic rather than
+    re-implementing UCT-marks parsing a second time — that parser already
+    encodes the real column layout (student_number + one column per course
+    code) and is exercised by the bundled-import path's tests, so reusing it
+    means this path inherits that correctness rather than risking drift.
+    """
+    from io import BytesIO
+    from openpyxl import load_workbook
+    from app.services import import_service
+
+    workbook = load_workbook(BytesIO(file_bytes), data_only=True)
+    sheet = workbook.worksheets[0]  # standalone file — one sheet, no detection needed
+    headers, rows = import_service._read_sheet(sheet)
+    parsed, invalid = import_service._parse_uct_marks_sheet(rows)
+
+    skipped = len(invalid)
+    from app.models import Applicant
+
+    created = updated = 0
+    for row in parsed:
+        applicant = db.query(Applicant).filter_by(student_number=row["student_number"]).first()
+        if applicant is None:
+            skipped += 1
+            continue
+        _, outcome = import_service._upsert_mark(db, applicant, row, imported_by)
+        if outcome == "created":
+            created += 1
+        elif outcome == "updated":
+            updated += 1
+
+    return {"created": created, "updated": updated, "errors": 0, "flagged": 0,
+            "rows_skipped": skipped, "message": "Import complete"}
 
 
+def import_external_marks(db, file_bytes: bytes, filename: str, imported_by: int) -> dict:
+    """
+    Standalone external (CSC06) marks import from a manually-prepared CSV/xlsx
+    of transcript-extracted marks. Different shape from the ITApplicationProcessing
+    bundled sheet (which carries embedded marks alongside screening flags) —
+    this is the router's documented format: one row per course per applicant,
+    with student_number/course_name/mapped_course/mark/institution/adjustment
+    columns, mirroring manual data entry from a transcript rather than a
+    system export. Written directly here since import_service has no parser
+    for this exact layout.
+    """
+    from io import BytesIO
+    from openpyxl import load_workbook
+    from app.models import Applicant
 
+    workbook = load_workbook(BytesIO(file_bytes), data_only=True)
+    sheet = workbook.worksheets[0]
+    header_row = [c.value for c in sheet[1]]
+    rows = [dict(zip(header_row, r)) for r in sheet.iter_rows(min_row=2, values_only=True)]
 
+    created = updated = errors = 0
+    for row in rows:
+        student_number = row.get("student_number")
+        mark_value = row.get("mark")
+        if not student_number or mark_value is None:
+            errors += 1
+            continue
+        try:
+            mark_value = float(mark_value)
+        except (TypeError, ValueError):
+            errors += 1
+            continue
+
+        applicant = db.query(Applicant).filter_by(student_number=student_number).first()
+        if applicant is None:
+            errors += 1
+            continue
+
+        from app.services import import_service
+        mark_row = {
+            "source": MarkSource.EXTERNAL,
+            "mark": mark_value,
+            "course_name": row.get("mapped_course") or row.get("course_name"),
+            "prev_institution": row.get("institution"),
+            "equivalency_adjustment": row.get("adjustment"),
+        }
+        _, outcome = import_service._upsert_mark(db, applicant, mark_row, imported_by)
+        if outcome == "created":
+            created += 1
+        elif outcome == "updated":
+            updated += 1
+
+    return {"created": created, "updated": updated, "errors": errors, "flagged": 0,
+            "message": "Import complete"}

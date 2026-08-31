@@ -1,3 +1,6 @@
+#Themba Shongwe
+#SHNTHE021
+
 """
 ranking_engine.py
  
@@ -21,13 +24,21 @@ an unconfirmed policy — deferred on purpose, not an oversight.
 from app.services import mark_service, criteria_service
  
  
-def classify_applicant(db, applicant_id: int, program_id: int) -> str:
+def classify_applicant(db, applicant_id: int, program_id: int, precomputed_average: float | None = "unset") -> str:
     """
     Returns "accept", "reject", or "borderline" for one applicant against
     their program's criteria. "borderline" is the committee-review zone —
     between threshold_reject and threshold_accept (see criteria_service's
     validate_criteria, which is what guarantees this range isn't empty).
- 
+
+    precomputed_average lets a caller that already fetched the average (e.g.
+    rank_applicants, below) pass it straight in instead of triggering a
+    second identical query — the average is only computed here when the
+    caller hasn't already done so. The "unset" sentinel (rather than
+    defaulting to None) is what makes that distinction possible: None is a
+    legitimate "this applicant has no verified marks" result, so it can't
+    also mean "not provided."
+
     Returns "no_criteria" if the program has no Criteria set yet, and
     "no_verified_marks" if the applicant has no verified marks to rank on —
     both are distinct from "reject", since neither means the applicant was
@@ -37,6 +48,7 @@ def classify_applicant(db, applicant_id: int, program_id: int) -> str:
     if criteria is None:
         return "no_criteria"
 
+    average = precomputed_average
     if average == "unset":
         average = mark_service.calculate_average(db, applicant_id)
     if average is None:
@@ -65,7 +77,7 @@ def rank_applicants(db, program_id: int, applicant_ids: list[int]) -> list[dict]
     ranked = []
     for applicant_id in applicant_ids:
         average = mark_service.calculate_average(db, applicant_id)
-        classification = classify_applicant(db, applicant_id, program_id)
+        classification = classify_applicant(db, applicant_id, program_id, precomputed_average=average)
         ranked.append({
             "applicant_id": applicant_id,
             "average": average,
@@ -76,4 +88,3 @@ def rank_applicants(db, program_id: int, applicant_ids: list[int]) -> list[dict]
     # treating "not yet rankable" as the lowest priority, not highest.
     ranked.sort(key=lambda r: (r["average"] is None, -(r["average"] or 0)))
     return ranked
- 

@@ -21,7 +21,7 @@ from app.database import get_db
 from app.dependencies import get_current_user, require_role
 from app.models import UserRole
 from app.services import import_service, audit_service
-from app.schemas.import_Bactch import ImportBatchResponse
+from admit.backend.app.schemas.import_Batch import ImportBatchResponse
 
 router = APIRouter(prefix="/api/imports", tags=["imports"])
 

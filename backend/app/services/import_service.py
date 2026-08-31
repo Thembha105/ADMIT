@@ -1,3 +1,6 @@
+#Themba Shongwe
+#SHNTHE021
+
 """
 import_service.py
  
@@ -51,6 +54,7 @@ from app.models import (
     ApplicantPathway,
     Application,
     ApplicationStatus,
+    ImportBatch,
     Mark,
     MarkSource,
     MarkStatus,
@@ -240,8 +244,14 @@ def _parse_motivations_sheet(rows: list[dict], headers: list) -> tuple[list[dict
 #N.B Upsert - updates a record if it exists or inserts a new record if it does not.
 
  
-def _get_or_create_applicant(db, row: dict, imported_by: int) -> tuple[Applicant, bool]:
-    """Returns (applicant, created). Updates changed fields and logs them if the applicant already exists."""
+def _get_or_create_applicant(db, row: dict, imported_by: int) -> tuple[Applicant, str]:
+    """
+    Returns (applicant, "created" | "updated" | "unchanged").
+
+    Three-state for the same reason as _upsert_mark: with a bare bool, an applicant
+    who already existed and had nothing change still got counted as "updated",
+    inflating the import summary shown to the admin.
+    """
     applicant = db.query(Applicant).filter_by(student_number=row["student_number"]).first()
     if applicant is None:
         applicant = Applicant(
@@ -254,8 +264,8 @@ def _get_or_create_applicant(db, row: dict, imported_by: int) -> tuple[Applicant
         db.add(applicant)
         db.flush()  # assign applicant.id without committing yet
         audit_service.log_change(db, "Applicant", applicant.id, "create", None, row["student_number"], imported_by)
-        return applicant, True
- 
+        return applicant, "created"
+
     changed = False
     for field_name in ("first_name", "last_name", "email"):
         new_value = row.get(field_name)
@@ -266,50 +276,71 @@ def _get_or_create_applicant(db, row: dict, imported_by: int) -> tuple[Applicant
             )
             setattr(applicant, field_name, new_value)
             changed = True
-    return applicant, changed
- 
- 
-def _get_or_create_application(db, applicant: Applicant, program_id: int, imported_by: int) -> tuple[Application, bool]:
+    return applicant, ("updated" if changed else "unchanged")
+
+
+def _get_or_create_application(db, applicant: Applicant, program_id: int, imported_by: int) -> tuple[Application, str]:
     application = db.query(Application).filter_by(applicant_id=applicant.id, program_id=program_id).first()
     if application is None:
         application = Application(applicant_id=applicant.id, program_id=program_id, status=ApplicationStatus.APPLIED)
         db.add(application)
         db.flush()
         audit_service.log_change(db, "Application", application.id, "create", None, "applied", imported_by)
-        return application, True
-    return application, False
+        return application, "created"
+    return application, "unchanged"
  
  
-def _upsert_mark(db, applicant: Applicant, mark_row: dict, imported_by: int) -> tuple[Mark, bool]:
-    """Upsert keyed on (applicant_id, course_id, source) — matches the unique constraint on Mark."""
-    course_key = mark_row.get("course_id") or mark_row.get("course_name")
-    existing = db.query(Mark).filter_by(
-        applicant_id=applicant.id, source=mark_row["source"], course_id=mark_row.get("course_id"),
-    ).first()
- 
+def _upsert_mark(db, applicant: Applicant, mark_row: dict, imported_by: int) -> tuple[Mark, str]:
+    """
+    Upsert a single mark. Returns (mark, "created" | "updated" | "unchanged").
+
+    Keying: UCT marks are identified by course_id, external marks by course_name.
+    This matters — external marks never populate course_id, so keying every source
+    on course_id alone made all of an external applicant's marks collapse into one
+    row (each new mark overwriting the last). Keying on the field that is actually
+    populated for that source is what keeps them distinct.
+
+    The three-state return (rather than a bare bool) is what lets the caller tell
+    marks_created apart from marks_updated — a plain "did anything change" boolean
+    conflates the two and leaves marks_updated permanently at zero.
+    """
+    source = mark_row["source"]
+    course_id = mark_row.get("course_id")
+    course_name = mark_row.get("course_name")
+
+    # Match on whichever identifier this source actually populates.
+    lookup = {"applicant_id": applicant.id, "source": source}
+    if source == MarkSource.EXTERNAL:
+        lookup["course_name"] = course_name
+    else:
+        lookup["course_id"] = course_id
+    existing = db.query(Mark).filter_by(**lookup).first()
+
     if existing is None:
         mark = Mark(
             applicant_id=applicant.id,
-            source=mark_row["source"],
+            source=source,
             mark=mark_row["mark"],
-            course_id=mark_row.get("course_id"),
-            course_name=mark_row.get("course_name"),
+            course_id=course_id,
+            course_name=course_name,
+            verified=False,
             status=MarkStatus.PENDING_VERIFICATION,
         )
         db.add(mark)
         db.flush()
         audit_service.log_change(db, "Mark", mark.id, "create", None, mark_row["mark"], imported_by)
-        return mark, True
- 
+        return mark, "created"
+
     if existing.mark != mark_row["mark"]:
         audit_service.log_change(db, "Mark", existing.id, "mark", existing.mark, mark_row["mark"], imported_by)
         existing.mark = mark_row["mark"]
         existing.status = MarkStatus.PENDING_VERIFICATION  # changed mark needs re-verification
         existing.verified = False
-        return existing, True
-    return existing, False
- 
- 
+        return existing, "updated"
+
+    return existing, "unchanged"
+
+
 # DEDUPLICATION : re-derives what the "Extracted" sheet currently computes by hand
 
 def deduplicate(db, applicant_ids: list[int]) -> list[FlaggedRow]:
@@ -342,113 +373,295 @@ def deduplicate(db, applicant_ids: list[int]) -> list[FlaggedRow]:
     return flagged
  
  
-# Main functiton(meat and potatoes.)
+# PER-SHEET IMPORTERS
+#
+# One function per recognized sheet type. Previously these were four inline
+# elif-blocks inside import_snapshot(), which made that function ~94 lines and
+# four levels deep. Splitting them out means each can be read — and tested —
+# on its own, and import_snapshot() becomes a thin dispatcher.
+#
+# Each takes the already-parsed rows and mutates `result` / `touched_applicant_ids`
+# in place, so the counters stay in one object rather than being threaded back
+# through four different return values.
+
+
+def _resolve_applicant(db, student_number: str, result: ImportResult) -> Applicant | None:
+    """
+    Look up an existing applicant by student number, counting a miss as a skipped row.
+
+    Shared by the marks/screening/motivations importers: all three attach data to
+    applicants that ASR should have created already. A miss means the ASR sheet was
+    missing or hadn't been imported yet — that's a row we skip and report, not an
+    applicant we invent from a marks row (which would create a half-populated
+    record with no name or pathway).
+    """
+    applicant = db.query(Applicant).filter_by(student_number=student_number).first()
+    if applicant is None:
+        result.rows_skipped += 1
+        return None
+    return applicant
+
+
+def _import_asr_rows(db, rows: list[dict], program_id: int, imported_by: int,
+                     result: ImportResult, touched: set) -> None:
+    """ASR is the only sheet that creates applicants and applications."""
+    parsed, invalid = _parse_asr_sheet(rows)
+    result.rows_skipped += len(invalid)
+
+    for row in parsed:
+        applicant, applicant_outcome = _get_or_create_applicant(db, row, imported_by)
+        touched.add(applicant.id)
+        if applicant_outcome == "created":
+            result.applicants_created += 1
+        elif applicant_outcome == "updated":
+            result.applicants_updated += 1
+
+        _, application_outcome = _get_or_create_application(db, applicant, program_id, imported_by)
+        if application_outcome == "created":
+            result.applications_created += 1
+
+
+def _import_uct_marks_rows(db, rows: list[dict], imported_by: int,
+                           result: ImportResult, touched: set) -> None:
+    """UCTMarks (CSC05 pathway) — attaches marks to applicants ASR already created."""
+    parsed, invalid = _parse_uct_marks_sheet(rows)
+    result.rows_skipped += len(invalid)
+
+    for row in parsed:
+        applicant = _resolve_applicant(db, row["student_number"], result)
+        if applicant is None:
+            continue
+        touched.add(applicant.id)
+        _, outcome = _upsert_mark(db, applicant, row, imported_by)
+        _count_mark_outcome(result, outcome)
+
+
+def _import_it_processing_rows(db, rows: list[dict], imported_by: int,
+                               result: ImportResult, touched: set) -> None:
+    """
+    ITApplicationProcessing (CSC06 pathway) — carries BOTH the manual screening
+    flags and the applicant's external transcript marks, which is why it does two
+    things where the other importers do one.
+    """
+    parsed, invalid = _parse_it_processing_sheet(rows)
+    result.rows_skipped += len(invalid)
+
+    for row in parsed:
+        applicant = _resolve_applicant(db, row["student_number"], result)
+        if applicant is None:
+            continue
+        touched.add(applicant.id)
+
+        for field_name, value in row["screening"].items():
+            if value is not None and getattr(applicant, field_name) != value:
+                audit_service.log_change(
+                    db, "Applicant", applicant.id, field_name,
+                    getattr(applicant, field_name), value, imported_by,
+                )
+                setattr(applicant, field_name, value)
+
+        for mark_row in row["marks"]:
+            _, outcome = _upsert_mark(db, applicant, mark_row, imported_by)
+            _count_mark_outcome(result, outcome)
+
+
+def _import_motivations_rows(db, rows: list[dict], headers: list, imported_by: int,
+                             result: ImportResult, touched: set) -> None:
+    """Microsoft Forms motivations export — matched to applicants by student number."""
+    parsed, invalid = _parse_motivations_sheet(rows, headers)
+    result.rows_skipped += len(invalid)
+
+    for row in parsed:
+        applicant = _resolve_applicant(db, row["student_number"], result)
+        if applicant is None:
+            continue
+        touched.add(applicant.id)
+
+        if applicant.motivation_text != row["motivation_text"]:
+            audit_service.log_change(
+                db, "Applicant", applicant.id, "motivation_text",
+                applicant.motivation_text, row["motivation_text"], imported_by,
+            )
+            applicant.motivation_text = row["motivation_text"]
+            applicant.motivation_submitted_at = datetime.now(timezone.utc)
+
+
+def _count_mark_outcome(result: ImportResult, outcome: str) -> None:
+    """Route a single _upsert_mark outcome to the right counter."""
+    if outcome == "created":
+        result.marks_created += 1
+    elif outcome == "updated":
+        result.marks_updated += 1
+
+
+# MAIN ENTRY POINT
+
+
+def _read_sheet(ws) -> tuple[list, list[dict]]:
+    """Turn a worksheet into (headers, row-dicts). Row 1 is assumed to be the header row."""
+    headers = [c.value for c in ws[1]]
+    rows = [dict(zip(headers, r)) for r in ws.iter_rows(min_row=2, values_only=True)]
+    return headers, rows
 
 
 def import_snapshot(db, files: list, program_id: int, imported_by: int) -> ImportResult:
     """
     Accepts one or more uploaded files (standalone or bundled workbooks), auto-detects
     every recognizable sheet inside them, and imports all of it in a single transaction.
- 
+
     files: list of (filename, openpyxl.Workbook) — already-loaded workbooks,
            loading/parsing the raw upload bytes is the router's job, not this function's.
- 
+
     Does NOT commit or rollback — per this codebase's convention, the router commits
     after this returns successfully, and rolls back in its except block on failure.
     All writes here happen through the same db session, so a router-level rollback
     correctly undoes the whole batch if anything downstream fails.
+
+    This function's only job is dispatch: identify each sheet, hand it to the right
+    importer, and collect the result. The actual per-sheet work lives in the
+    _import_*_rows functions above.
     """
     result = ImportResult()
-    touched_applicant_ids = set()
- 
+    touched_applicant_ids: set[int] = set()
+
     for filename, workbook in files:
         for sheet_name in workbook.sheetnames:
-            ws = workbook[sheet_name]
-            headers = [c.value for c in ws[1]]
-            rows = [dict(zip(headers, r)) for r in ws.iter_rows(min_row=2, values_only=True)]
- 
+            headers, rows = _read_sheet(workbook[sheet_name])
             sheet_type = _detect_sheet_type(set(headers), sheet_name)
+
             if sheet_type is None:
-                # Distinguish "known-and-intentionally-ignored" (Extracted, CSApplicationProcessing,
-                # Decisions*) from "genuinely unrecognized" — only the latter needs surfacing,
-                # since the former is expected and would just create noise in the preview.
-                if sheet_name not in _IGNORED_SHEET_NAMES and not sheet_name.startswith(_IGNORED_SHEET_PREFIXES):
+                # Distinguish "known-and-intentionally-ignored" (Extracted,
+                # CSApplicationProcessing, Decisions*) from "genuinely unrecognized" —
+                # only the latter needs surfacing, since the former is expected and
+                # would just create noise in the preview.
+                if (sheet_name not in _IGNORED_SHEET_NAMES
+                        and not sheet_name.startswith(_IGNORED_SHEET_PREFIXES)):
                     result.unrecognized_sheets.append(f"{filename}:{sheet_name}")
                 continue
+
             result.sheets_detected.append(f"{filename}:{sheet_name} ({sheet_type})")
- 
+
             if sheet_type == "asr":
-                parsed, invalid = _parse_asr_sheet(rows)
-                result.rows_skipped += len(invalid)
-                for row in parsed:
-                    applicant, created = _get_or_create_applicant(db, row, imported_by)
-                    touched_applicant_ids.add(applicant.id)
-                    result.applicants_created += int(created)
-                    result.applicants_updated += int(not created)
-                    _, app_created = _get_or_create_application(db, applicant, program_id, imported_by)
-                    result.applications_created += int(app_created)
- 
+                _import_asr_rows(db, rows, program_id, imported_by, result, touched_applicant_ids)
             elif sheet_type == "uct_marks":
-                parsed, invalid = _parse_uct_marks_sheet(rows)
-                result.rows_skipped += len(invalid)
-                for row in parsed:
-                    applicant = db.query(Applicant).filter_by(student_number=row["student_number"]).first()
-                    if applicant is None:
-                        result.rows_skipped += 1
-                        continue
-                    touched_applicant_ids.add(applicant.id)
-                    _, mark_created = _upsert_mark(db, applicant, row, imported_by)
-                    result.marks_created += int(mark_created)
- 
+                _import_uct_marks_rows(db, rows, imported_by, result, touched_applicant_ids)
             elif sheet_type == "it_processing":
-                parsed, invalid = _parse_it_processing_sheet(rows)
-                result.rows_skipped += len(invalid)
-                for row in parsed:
-                    applicant = db.query(Applicant).filter_by(student_number=row["student_number"]).first()
-                    if applicant is None:
-                        result.rows_skipped += 1
-                        continue
-                    touched_applicant_ids.add(applicant.id)
-                    for field_name, value in row["screening"].items():
-                        if value is not None and getattr(applicant, field_name) != value:
-                            audit_service.log_change(
-                                db, "Applicant", applicant.id, field_name,
-                                getattr(applicant, field_name), value, imported_by,
-                            )
-                            setattr(applicant, field_name, value)
-                    for mark_row in row["marks"]:
-                        _, mark_created = _upsert_mark(db, applicant, mark_row, imported_by)
-                        result.marks_created += int(mark_created)
- 
+                _import_it_processing_rows(db, rows, imported_by, result, touched_applicant_ids)
             elif sheet_type == "motivations":
-                parsed, invalid = _parse_motivations_sheet(rows, headers)
-                result.rows_skipped += len(invalid)
-                for row in parsed:
-                    applicant = db.query(Applicant).filter_by(student_number=row["student_number"]).first()
-                    if applicant is None:
-                        result.rows_skipped += 1
-                        continue
-                    touched_applicant_ids.add(applicant.id)
-                    if applicant.motivation_text != row["motivation_text"]:
-                        audit_service.log_change(
-                            db, "Applicant", applicant.id, "motivation_text",
-                            applicant.motivation_text, row["motivation_text"], imported_by,
-                        )
-                        applicant.motivation_text = row["motivation_text"]
-                        applicant.motivation_submitted_at = datetime.now(timezone.utc)
- 
+                _import_motivations_rows(db, rows, headers, imported_by, result, touched_applicant_ids)
+
     result.flagged = deduplicate(db, list(touched_applicant_ids))
     return result
- 
 
 
+# IMPORT BATCH PERSISTENCE
+#
+# import_snapshot() above only returns an in-memory ImportResult — nothing
+# about the run is durable until create_import_batch() below writes it to the
+# ImportBatch table. Kept as a separate step (not folded into import_snapshot
+# itself) so import_snapshot stays focused on "what changed in the data,"
+# while persistence of the summary is the router's explicit second step —
+# same reasoning as decision_service.mark_exported being separate from
+# record_decision.
 
 
+def create_import_batch(db, program_id: int, imported_by: int, import_result: ImportResult, filenames: list[str]) -> ImportBatch:
+    """
+    Persists one ImportResult as a queryable ImportBatch row. filenames is
+    passed separately rather than pulled from import_result.sheets_detected,
+    since sheets_detected holds "filename:sheet (type)" strings, not the bare
+    filenames this field is meant to hold.
+    """
+    batch = ImportBatch(
+        imported_by_id=imported_by,
+        program_id=program_id,
+        filenames=filenames,
+        sheets_detected=import_result.sheets_detected,
+        unrecognized_sheets=import_result.unrecognized_sheets,
+        applicants_created=import_result.applicants_created,
+        applicants_updated=import_result.applicants_updated,
+        applications_created=import_result.applications_created,
+        marks_created=import_result.marks_created,
+        marks_updated=import_result.marks_updated,
+        rows_skipped=import_result.rows_skipped,
+        flagged_count=len(import_result.flagged),
+    )
+    db.add(batch)
+    db.flush()
+    return batch
 
 
+def get_import_batch(db, batch_id: int) -> ImportBatch | None:
+    return db.query(ImportBatch).get(batch_id)
 
 
+def get_import_history(db, program_id: int, skip: int = 0, limit: int = 50) -> list[ImportBatch]:
+    """Past import runs for a program, most recent first."""
+    return (
+        db.query(ImportBatch)
+        .filter_by(program_id=program_id)
+        .order_by(ImportBatch.imported_at.desc())
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )
 
 
+def preview_import(db, program_id: int, files: list) -> dict:
+    """
+    Dry-run: detects and parses every sheet WITHOUT writing anything to the
+    database, so an admin can catch a malformed file before it touches real
+    data. Deliberately does not reuse import_snapshot() with a rollback-after
+    trick — that would still flush audit log entries and object states into
+    the session, requiring a full session reset to undo cleanly. Running the
+    parsers directly and never touching db.add()/db.flush() at all is the
+    simpler guarantee: nothing here CAN write, because nothing here calls
+    the functions that write.
 
+    files: list of (filename, openpyxl.Workbook) — same shape as import_snapshot.
+    """
+    sheets_preview = []
+    unrecognized = []
+    warnings = []
 
+    for filename, workbook in files:
+        for sheet_name in workbook.sheetnames:
+            headers, rows = _read_sheet(workbook[sheet_name])
+            sheet_type = _detect_sheet_type(set(headers), sheet_name)
+
+            if sheet_type is None:
+                if (sheet_name not in _IGNORED_SHEET_NAMES
+                        and not sheet_name.startswith(_IGNORED_SHEET_PREFIXES)):
+                    unrecognized.append(f"{filename}:{sheet_name}")
+                continue
+
+            parser = {
+                "asr": _parse_asr_sheet,
+                "uct_marks": _parse_uct_marks_sheet,
+                "it_processing": _parse_it_processing_sheet,
+            }.get(sheet_type)
+            if parser:
+                parsed, invalid = parser(rows)
+            elif sheet_type == "motivations":
+                parsed, invalid = _parse_motivations_sheet(rows, headers)
+            else:
+                parsed, invalid = rows, []
+
+            if invalid:
+                warnings.append(f"{filename}:{sheet_name} — {len(invalid)} invalid row(s) will be skipped")
+
+            sheets_preview.append({
+                "filename": filename,
+                "sheet_name": sheet_name,
+                "type": sheet_type,
+                "row_count": len(rows),
+                "sample_rows": parsed[:5],
+            })
+
+    return {
+        "files_submitted": len(files),
+        "sheets_detected": sheets_preview,
+        "unrecognized_sheets": unrecognized,
+        "errors": [],
+        "warnings": warnings,
+    }

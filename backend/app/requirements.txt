@@ -1,10 +1,35 @@
-fastapi
-sqlalchemy
-psycopg2-binary
-pydantic
-python-jose
-passlib
-python-multipart
-slowapi
-python-dotenv
-alembic
+# ADMIT Backend — Postgraduate Admissions Management System
+# Python 3.10+
+
+# Core web framework
+fastapi==0.104.1
+uvicorn[standard]==0.24.0
+starlette==0.27.0
+
+# Database & ORM
+sqlalchemy==2.0.23
+alembic==1.12.1
+psycopg2-binary==2.9.9
+
+# Configuration
+python-dotenv==1.0.0
+
+# Data validation
+pydantic==2.5.0
+
+# Authentication & security
+python-jose[cryptography]==3.3.0
+passlib[bcrypt]==1.7.4
+bcrypt==4.0.1
+
+# File handling
+openpyxl==3.10.0
+python-multipart==0.0.6
+
+# Rate limiting
+slowapi==0.1.9
+
+# Development/testing (optional — install with `pip install -r requirements.txt -e .[dev]`)
+# pytest==7.4.3
+# pytest-asyncio==0.21.1
+# httpx==0.25.1

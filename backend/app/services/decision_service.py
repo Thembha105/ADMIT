@@ -1,3 +1,6 @@
+#Themba Shongwe
+#SHNTHE021
+
 """
 decision_service.py
  
@@ -74,4 +77,117 @@ def mark_exported(db, decision_id: int, exported_by: int) -> AdmissionDecision:
         db, "AdmissionDecision", decision.id, "exported_at", old_exported_at, decision.exported_at, exported_by,
     )
     return decision
- 
+
+
+# Alias — the decisions router calls this "create_decision" (matching the
+# CREATE-a-resource naming every other router uses: create_applicant,
+# create_criteria, create_mark). record_decision is the more precise name
+# internally (see module docstring: it's always an addition, never an edit),
+# so both names point at the same function rather than picking one and
+# breaking the other caller.
+create_decision = record_decision
+
+
+def get_decision_history(db, application_id: int) -> list[AdmissionDecision]:
+    """Alias for get_decisions_for_application — the router's name for the same read."""
+    return get_decisions_for_application(db, application_id)
+
+
+def get_program_decisions(db, program_id: int, status_filter: DecisionStatus | None = None) -> list[AdmissionDecision]:
+    """
+    Latest decision per application in a program, optionally filtered by
+    status. Used by the export flow to review what's about to go out, and by
+    the program-wide decisions list. Returns latest-only, not full history —
+    a reviewer preparing an export wants "what IS the decision right now,"
+    not every revision that led there (get_decision_history covers that case).
+    """
+    from app.models import Application
+
+    applications = db.query(Application).filter_by(program_id=program_id).all()
+    results = []
+    for application in applications:
+        latest = get_latest_decision(db, application.id)
+        if latest is None:
+            continue
+        if status_filter is not None and latest.decision_status != status_filter:
+            continue
+        results.append(latest)
+    return results
+
+
+def export_to_asr(db, program_id: int, exported_by: int) -> dict:
+    """
+    Builds the outbound Decisions-<program_code>-<date>.xlsx and marks every
+    included decision as exported. Reuses application_service.export_decision_list()
+    for the row data (already the confirmed ASR-matching shape: Campus Id,
+    Academic Plan, Last Name, First Name, Decision) rather than re-deriving it —
+    that function's whole job is producing exactly this data.
+    """
+    import os
+    from datetime import datetime, timezone
+    from openpyxl import Workbook
+    from app.services import application_service
+    from app.models import Program
+
+    rows = application_service.export_decision_list(db, program_id)
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Decisions"
+    if rows:
+        headers = list(rows[0].keys())
+        ws.append(headers)
+        for row in rows:
+            ws.append([row[h] for h in headers])
+
+    program = db.query(Program).get(program_id)
+    program_code = program.code if program else str(program_id)
+    export_dir = os.getenv("EXPORT_DIR", "/tmp/admit_exports")
+    os.makedirs(export_dir, exist_ok=True)
+    date_str = datetime.now(timezone.utc).date().isoformat()
+    file_path = os.path.join(export_dir, f"Decisions-{program_code}-{date_str}.xlsx")
+    wb.save(file_path)
+
+    # Mark every exported decision — mirrors mark_exported()'s single-decision
+    # logic, applied across the batch that just got written to the file.
+    decisions = get_program_decisions(db, program_id)
+    for decision in decisions:
+        mark_exported(db, decision.id, exported_by)
+
+    return {
+        "exported_count": len(decisions),
+        "file_path": file_path,
+        "message": f"{len(decisions)} decisions exported successfully",
+    }
+
+
+def get_ranked_applicants_for_decision(db, program_id: int) -> list[dict]:
+    """
+    Ranked applicant list for the committee-review screen: name, average,
+    rank, current classification, and latest decision_reason if one exists.
+    Combines ranking_service's classification with the human-readable fields
+    (name) and existing decision context the committee needs to actually
+    review a case, not just see a number.
+    """
+    from app.models import Application, Applicant
+    from app.services import ranking_service
+
+    applications = db.query(Application).filter_by(program_id=program_id).all()
+    applicant_ids = [a.applicant_id for a in applications]
+    ranked = ranking_service.rank_applicants(db, program_id, applicant_ids)
+
+    application_by_applicant = {a.applicant_id: a for a in applications}
+    results = []
+    for rank, entry in enumerate(ranked, start=1):
+        applicant = db.query(Applicant).get(entry["applicant_id"])
+        application = application_by_applicant.get(entry["applicant_id"])
+        latest = get_latest_decision(db, application.id) if application else None
+        results.append({
+            "applicant_id": entry["applicant_id"],
+            "name": f"{applicant.first_name} {applicant.last_name}" if applicant else None,
+            "average": entry["average"],
+            "rank": rank,
+            "status": entry["classification"],
+            "decision_reason": latest.decision_reason if latest else None,
+        })
+    return results

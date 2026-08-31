@@ -1,3 +1,6 @@
+#Themba Shongwe
+#SHNTHE021
+
 import enum
 from datetime import datetime, timezone
 from sqlalchemy.orm import relationship
@@ -24,7 +27,7 @@ from sqlalchemy import(
 class UserRole(str, enum.Enum):
     ADMIN = "admin"
     CONVENER = "convener"
-    COMMITTEE_MEMBER = "committe"
+    COMMITTEE_MEMBER = "committee_member"
 
 class ApplicantPathway(str, enum.Enum):
     CSC05 = "csc05" #internal, UCT students

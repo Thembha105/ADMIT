@@ -36,8 +36,9 @@ def classify_applicant(db, applicant_id: int, program_id: int) -> str:
     criteria = criteria_service.get_criteria(db, program_id)
     if criteria is None:
         return "no_criteria"
- 
-    average = mark_service.calculate_average(db, applicant_id)
+
+    if average == "unset":
+        average = mark_service.calculate_average(db, applicant_id)
     if average is None:
         return "no_verified_marks"
  

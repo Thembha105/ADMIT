@@ -4,7 +4,7 @@
 
 
 from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import sessionmaker, declarative_base
 from dotenv import load_dotenv
 import os
 
@@ -23,6 +23,12 @@ SessionLocal = sessionmaker(
     autoflush=False,
     bind=engine
 )
+
+# Base = the shared declarative base every model in models.py inherits from.
+# models.py does `from app.database import Base` — this is the one and only
+# place Base should be defined. Never import Base FROM models.py into here;
+# the dependency direction only goes this way.
+Base = declarative_base()
 
 def get_db():
     """Dependency for FastAPI routes — provides DB session."""

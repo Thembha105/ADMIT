@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.dependencies import get_current_user, require_role
+from app.dependencies import get_current_user, require_permission
 from app.models import UserRole, ApplicantPathway
 from app.services import applicant_service, audit_service
 from app.schemas.applicant import ApplicantResponse, ApplicantCreate, ApplicantUpdate
@@ -89,7 +89,7 @@ def get_applicant(
 def create_applicant(
     data: ApplicantCreate,
     db: Session = Depends(get_db),
-    current_user=Depends(require_role(UserRole.ADMIN)),
+    current_user=Depends(require_permission("manage_applicants")),
 ):
     """
     Create a new applicant record.
@@ -136,7 +136,7 @@ def update_applicant(
     applicant_id: int,
     data: ApplicantUpdate,
     db: Session = Depends(get_db),
-    current_user=Depends(require_role(UserRole.ADMIN, UserRole.CONVENER)),
+    current_user=Depends(require_permission("edit_applicant")),
 ):
     """
     Update applicant info (motivation, contact details, etc.)
@@ -158,7 +158,7 @@ def update_applicant(
     
     try:
         # Prepare updates dict (exclude None values)
-        updates = {k: v for k, v in data.dict().items() if v is not None}
+        updates = {k: v for k, v in data.model_dump().items() if v is not None}
         
         if not updates:
             return applicant  # No updates provided
@@ -187,7 +187,7 @@ def update_applicant(
 def get_applicant_full(
     applicant_id: int,
     db: Session = Depends(get_db),
-    current_user=Depends(require_role(UserRole.CONVENER, UserRole.COMMITTEE_MEMBER)),
+    current_user=Depends(require_permission("view_all")),
 ):
     """
     Fetch FULL applicant profile: personal info + all marks (UCT/external) + 

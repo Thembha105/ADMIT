@@ -1,8 +1,5 @@
-#Themba Shongwe
-#SHNTHE021
-
 """
-routers/programs.py
+app/routers/programs.py
 
 Program endpoints: create/list/view/update degree programmes.
 program_service already had full CRUD built (its own docstring flagged that

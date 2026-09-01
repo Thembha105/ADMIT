@@ -16,7 +16,7 @@ form data, not this schema) and later reads back an ImportBatchResponse —
 there's no "create" direction for this one at all.
 """
  
-from datetime import datetimeso 
+from datetime import datetime
 from pydantic import BaseModel
  
  

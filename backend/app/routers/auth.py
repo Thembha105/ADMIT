@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from datetime import timedelta
 
 from app.database import get_db
+from app.dependencies import get_current_user
 from app.services import user_service
 from app.schemas.user import LoginRequest, TokenResponse
 
@@ -72,7 +73,7 @@ def login(
         access_token=token,
         token_type="bearer",
         user_id=user.id,
-        role=str(user.role)
+        role=user.role.value
     )
 
 
@@ -83,12 +84,17 @@ def login(
 @router.post("/refresh", response_model=TokenResponse)
 def refresh_token(
     db: Session = Depends(get_db),
-    current_user=Depends(None)  # Requires valid token from Authorization header
+    current_user=Depends(get_current_user),  # requires a valid, unexpired token
 ):
     """
     Refresh JWT token (extend session without re-authenticating).
     Requires: valid access_token in Authorization header.
-    
+
+    get_current_user already raises 401 for a missing/invalid/expired token
+    (and 403 for a deactivated account), so there's no separate "not
+    authenticated" check needed here — by the time this function body runs,
+    current_user is guaranteed valid.
+
     Returns:
     {
       "access_token": "eyJhbGciOiJIUzI1NiIs...",
@@ -97,12 +103,6 @@ def refresh_token(
       "role": "admin"
     }
     """
-    if not current_user:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Not authenticated"
-        )
-    
     access_token_expires = timedelta(hours=24)
     token = user_service.generate_token(
         user_id=current_user.id,
@@ -113,5 +113,5 @@ def refresh_token(
         access_token=token,
         token_type="bearer",
         user_id=current_user.id,
-        role=str(current_user.role)
+        role=current_user.role.value
     )

@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.dependencies import get_current_user, require_role
+from app.dependencies import get_current_user, require_permission
 from app.models import UserRole
 from app.services import criteria_service, audit_service
 from app.schemas.criteria import CriteriaCreate, CriteriaResponse
@@ -58,7 +58,7 @@ def get_criteria(
 def create_criteria(
     data: CriteriaCreate,
     db: Session = Depends(get_db),
-    current_user=Depends(require_role(UserRole.CONVENER)),
+    current_user=Depends(require_permission("set_criteria")),
 ):
     """
     Initialize admission criteria for a program (convenor-only).
@@ -105,7 +105,7 @@ def update_criteria(
     program_id: int,
     data: CriteriaCreate,
     db: Session = Depends(get_db),
-    current_user=Depends(require_role(UserRole.CONVENER)),
+    current_user=Depends(require_permission("set_criteria")),
 ):
     """
     Update admission thresholds for a program (convenor-only).
@@ -152,30 +152,20 @@ def update_criteria(
         # Log changes
         if old_threshold_accept != data.threshold_accept:
             audit_service.log_change(
-                db=db,
-                table_name="Criteria",
-                record_id=criteria.id,
-                field_changed="threshold_accept",
-                old_value=str(old_threshold_accept),
-                new_value=str(data.threshold_accept),
-                action_type="update",
-                user_id=current_user.id,
+                db, "Criteria", criteria.id, "threshold_accept",
+                old_threshold_accept, data.threshold_accept, current_user.id,
             )
-        
+
         if old_threshold_reject != data.threshold_reject:
             audit_service.log_change(
-                db=db,
-                table_name="Criteria",
-                record_id=criteria.id,
-                field_changed="threshold_reject",
-                old_value=str(old_threshold_reject),
-                new_value=str(data.threshold_reject),
-                action_type="update",
-                user_id=current_user.id,
+                db, "Criteria", criteria.id, "threshold_reject",
+                old_threshold_reject, data.threshold_reject, current_user.id,
             )
-        
-        # CRITICAL: Recalculate all decisions for this program
-        criteria_service.recalculate_all_decisions(db, program_id)
+
+        # Recalculate every application in this program against the new
+        # thresholds — a threshold change can silently invalidate prior
+        # accept/reject calls, so this makes re-evaluation automatic.
+        criteria_service.recalculate_all_decisions(db, program_id, current_user.id)
         
         db.commit()
         return updated_criteria
@@ -195,7 +185,7 @@ def update_criteria(
 def get_ranking_preview(
     program_id: int,
     db: Session = Depends(get_db),
-    current_user=Depends(require_role(UserRole.CONVENER, UserRole.COMMITTEE_MEMBER)),
+    current_user=Depends(require_permission("view_all")),
 ):
     """
     Preview ranking distribution for a program (how many students would be

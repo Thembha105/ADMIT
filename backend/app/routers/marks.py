@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, File, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.dependencies import get_current_user, require_role
+from app.dependencies import get_current_user, require_permission
 from app.models import UserRole, MarkSource
 from app.services import mark_service, audit_service
 from app.schemas.mark import MarkCreate, MarkResponse
@@ -74,7 +74,7 @@ def get_external_marks(
 def create_mark(
     data: MarkCreate,
     db: Session = Depends(get_db),
-    current_user=Depends(require_role(UserRole.CONVENER, UserRole.COMMITTEE_MEMBER)),
+    current_user=Depends(require_permission("create_mark")),
 ):
     """
     Create a mark (typically external — manually entered from transcript).
@@ -96,16 +96,8 @@ def create_mark(
     (e.g., 80% from University Y = 76% equivalent at UCT, so 0.95 factor).
     """
     try:
-        mark = mark_service.create_mark(
-            db=db,
-            data=data,
-            created_by=current_user.id,
-        )
+        mark = mark_service.create_mark(db, data, created_by=current_user.id)
         db.commit()
-        
-        # Auto-trigger ranking recalculation (if needed by ranking_service)
-        # This could be done here or asynchronously — depends on your arch
-        
         return mark
     except ValueError as e:
         db.rollback()
@@ -123,43 +115,32 @@ def create_mark(
 def verify_mark(
     mark_id: int,
     db: Session = Depends(get_db),
-    current_user=Depends(require_role(UserRole.ADMIN, UserRole.CONVENER)),
+    current_user=Depends(require_permission("verify_mark")),
 ):
     """
     Mark a previously-pending mark as verified (checked/approved).
-    
-    Requires: Admin or Convenor role.
-    
+
+    Requires: Admin or Convenor role (see PERMISSIONS — both hold "verify_mark").
+
     Used when:
-    1. An admin imports UCT marks → all start as pending verification
+    1. An admin imports UCT marks -> all start as pending verification
     2. Convenor/committee reviews and approves each mark
     3. This endpoint is called to mark them verified
-    
-    Logging: Audit log entry created showing mark changed from pending → verified.
+
+    Delegates to mark_service.verify_mark(), which is the one place allowed
+    to change verified/status (see mark_service's own docstring) and already
+    logs the change — reimplementing that here would risk the two paths
+    drifting apart.
     """
-    mark = mark_service.get_mark(db, mark_id)
-    if not mark:
-        raise HTTPException(status_code=404, detail="Mark not found")
-    
+    from app.models import MarkStatus
+
     try:
-        from app.models import MarkStatus
-        old_status = mark.status
-        mark.verified = True
-        mark.status = MarkStatus.VERIFIED
-        
-        audit_service.log_change(
-            db=db,
-            table_name="Mark",
-            record_id=mark_id,
-            field_changed="verified",
-            old_value=str(old_status),
-            new_value="verified",
-            action_type="update",
-            user_id=current_user.id,
-        )
-        
+        mark = mark_service.verify_mark(db, mark_id, MarkStatus.VERIFIED, verified_by=current_user.id)
         db.commit()
-        return {"message": "Mark verified", "mark_id": mark_id}
+        return {"message": "Mark verified", "mark_id": mark.id}
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Verification failed: {str(e)}")
@@ -173,7 +154,7 @@ def verify_mark(
 def import_uct_marks(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
-    current_user=Depends(require_role(UserRole.ADMIN)),
+    current_user=Depends(require_permission("import_marks")),
 ):
     """
     Admin imports a CSV/Excel spreadsheet of UCT marks (from PeopleSoft).
@@ -200,7 +181,8 @@ def import_uct_marks(
     try:
         summary = mark_service.import_uct_marks(
             db=db,
-            file=file,
+            file_bytes=file.file.read(),
+            filename=file.filename,
             imported_by=current_user.id,
         )
         db.commit()
@@ -221,7 +203,7 @@ def import_uct_marks(
 def import_external_marks(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
-    current_user=Depends(require_role(UserRole.ADMIN, UserRole.CONVENER)),
+    current_user=Depends(require_permission("import_marks")),
 ):
     """
     Convenor/admin imports a CSV/Excel of external (CSC06) marks.
@@ -244,7 +226,8 @@ def import_external_marks(
     try:
         summary = mark_service.import_external_marks(
             db=db,
-            file=file,
+            file_bytes=file.file.read(),
+            filename=file.filename,
             imported_by=current_user.id,
         )
         db.commit()

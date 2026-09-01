@@ -1,8 +1,5 @@
-#Themba Shongwe
-#SHNTHE021
- 
 """
-routers/users.py
+app/routers/users.py
 
 User account management: create, list, view, and update (role/active status)
 user accounts. Admin-only throughout — see user_service.PERMISSIONS,

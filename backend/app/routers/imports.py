@@ -18,10 +18,10 @@ from fastapi import APIRouter, Depends, File, UploadFile, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.dependencies import get_current_user, require_role
+from app.dependencies import get_current_user, require_permission
 from app.models import UserRole
 from app.services import import_service, audit_service
-from admit.backend.app.schemas.import_Batch import ImportBatchResponse
+from app.schemas.import_Batch import ImportBatchResponse
 
 router = APIRouter(prefix="/api/imports", tags=["imports"])
 
@@ -33,7 +33,7 @@ router = APIRouter(prefix="/api/imports", tags=["imports"])
 def list_import_history(
     program_id: int,
     db: Session = Depends(get_db),
-    current_user=Depends(require_role(UserRole.ADMIN)),
+    current_user=Depends(require_permission("import_data")),
     skip: int = 0,
     limit: int = 50,
 ):
@@ -86,7 +86,7 @@ def import_batch(
     program_id: int,
     files: list[UploadFile] = File(...),
     db: Session = Depends(get_db),
-    current_user=Depends(require_role(UserRole.ADMIN)),
+    current_user=Depends(require_permission("import_data")),
 ):
     """
     Upload and process batch files (ASR, marks, etc.) for a program.
@@ -142,36 +142,44 @@ def import_batch(
     """
     if not files:
         raise HTTPException(status_code=400, detail="No files provided")
-    
+
+    from io import BytesIO
+    from openpyxl import load_workbook
+
     try:
-        # Call import service
+        # Convert each upload into (filename, Workbook) — the shape
+        # import_snapshot() actually expects. UploadFile.file is a
+        # SpooledTemporaryFile; .read() gives the raw bytes.
+        workbooks = [
+            (f.filename, load_workbook(BytesIO(f.file.read()), data_only=True))
+            for f in files
+        ]
+
         import_result = import_service.import_snapshot(
             db=db,
+            files=workbooks,
             program_id=program_id,
-            files=files,
             imported_by=current_user.id,
         )
-        
-        # Create ImportBatch record (for history)
+
+        # Persist the run as an ImportBatch row (for history/audit) — separate
+        # step from import_snapshot itself, matching decision_service's
+        # record-then-mark-exported pattern.
         batch = import_service.create_import_batch(
             db=db,
             program_id=program_id,
             imported_by=current_user.id,
             import_result=import_result,
+            filenames=[f.filename for f in files],
         )
-        
-        # Log the import itself
+
+        # log_change() itself already infers CREATE from old_value=None —
+        # no action_type kwarg, and the actor param is changed_by, not user_id.
         audit_service.log_change(
-            db=db,
-            table_name="ImportBatch",
-            record_id=batch.id,
-            field_changed="imported_at",
-            old_value=None,
-            new_value=f"import_completed_{import_result['applicants_created']}_applicants",
-            action_type="create",
-            user_id=current_user.id,
+            db, "ImportBatch", batch.id, "create", None,
+            f"{import_result.applicants_created} applicants created", current_user.id,
         )
-        
+
         db.commit()
         return batch
     except ValueError as e:
@@ -190,7 +198,7 @@ def import_batch(
 def get_import_batch(
     batch_id: int,
     db: Session = Depends(get_db),
-    current_user=Depends(require_role(UserRole.ADMIN)),
+    current_user=Depends(require_permission("import_data")),
 ):
     """
     Fetch details of a specific import run.
@@ -220,7 +228,7 @@ def preview_import(
     program_id: int,
     files: list[UploadFile] = File(...),
     db: Session = Depends(get_db),
-    current_user=Depends(require_role(UserRole.ADMIN)),
+    current_user=Depends(require_permission("import_data")),
 ):
     """
     Preview import without committing changes (dry-run).
@@ -255,12 +263,19 @@ def preview_import(
     """
     if not files:
         raise HTTPException(status_code=400, detail="No files provided")
-    
+
+    from io import BytesIO
+    from openpyxl import load_workbook
+
     try:
+        workbooks = [
+            (f.filename, load_workbook(BytesIO(f.file.read()), data_only=True))
+            for f in files
+        ]
         preview = import_service.preview_import(
             db=db,
             program_id=program_id,
-            files=files,
+            files=workbooks,
         )
         return preview
     except ValueError as e:

@@ -140,6 +140,11 @@ def update_criteria(
         old_threshold_reject = criteria.threshold_reject
         
         # Update thresholds
+        # REMOVED: the manual audit_service.log_change() calls that used to
+        # be here (for threshold_accept and threshold_reject) are gone.
+        # criteria_service.update_criteria() already logs each changed field
+        # internally (see its own docstring/loop) — calling log_change() again
+        # here wrote a second, duplicate audit row for the same event.
         updated_criteria = criteria_service.update_criteria(
             db=db,
             program_id=program_id,
@@ -148,19 +153,6 @@ def update_criteria(
             weighting_rules=data.weighting_rules,
             updated_by=current_user.id,
         )
-        
-        # Log changes
-        if old_threshold_accept != data.threshold_accept:
-            audit_service.log_change(
-                db, "Criteria", criteria.id, "threshold_accept",
-                old_threshold_accept, data.threshold_accept, current_user.id,
-            )
-
-        if old_threshold_reject != data.threshold_reject:
-            audit_service.log_change(
-                db, "Criteria", criteria.id, "threshold_reject",
-                old_threshold_reject, data.threshold_reject, current_user.id,
-            )
 
         # Recalculate every application in this program against the new
         # thresholds — a threshold change can silently invalidate prior

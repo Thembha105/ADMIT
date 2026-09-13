@@ -1,0 +1,175 @@
+// src/api/client.ts
+//
+// Single point of contact between the frontend and the FastAPI backend.
+// Every API call in the app should go through `apiFetch()` (or the small
+// helpers below it), not raw fetch() calls scattered in components.
+
+const API_BASE_URL =
+  import.meta.env.VITE_API_URL || "http://localhost:8000/api";
+
+// ── Token storage ────────────────────────────────────────────────
+// Matches the team's agreed approach: JWT kept in localStorage.
+
+const TOKEN_KEY = "admit_token";
+
+export function getToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+export function setToken(token: string): void {
+  localStorage.setItem(TOKEN_KEY, token);
+}
+
+export function clearToken(): void {
+  localStorage.removeItem(TOKEN_KEY);
+}
+
+export function isLoggedIn(): boolean {
+  return getToken() !== null;
+}
+
+// ── Core request helper ─────────────────────────────────────────
+//
+// Every backend error response is expected to look like FastAPI's default
+// shape: { "detail": "some message" }. If the backend ever returns
+// something else, the raw response body is used as the error message.
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+    this.name = "ApiError";
+  }
+}
+
+interface RequestOptions {
+  method?: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
+  body?: unknown;
+  // Set true only for the login endpoint — it's the one request that
+  // must NOT attach an existing token (there isn't one yet).
+  skipAuth?: boolean;
+}
+
+export async function apiFetch<T>(
+  path: string,
+  options: RequestOptions = {}
+): Promise<T> {
+  const { method = "GET", body, skipAuth = false } = options;
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+
+  if (!skipAuth) {
+    const token = getToken();
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    }
+  }
+
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+
+  // 401 means the token is missing/expired/invalid — clear it so the
+  // rest of the app doesn't keep sending a dead token, and let the
+  // caller (usually a route guard) redirect to /login.
+  if (response.status === 401) {
+    clearToken();
+  }
+
+  if (!response.ok) {
+    let message = `Request failed with status ${response.status}`;
+    try {
+      const errorBody = await response.json();
+      message = errorBody.detail || message;
+    } catch {
+      // response wasn't JSON — fall back to the generic message above
+    }
+    throw new ApiError(response.status, message);
+  }
+
+  // Some endpoints (e.g. DELETE) may return no body
+  const text = await response.text();
+  return text ? (JSON.parse(text) as T) : (undefined as T);
+}
+
+// ── File upload helper (multipart, e.g. ASR import) ────────────────
+//
+// Separate from apiFetch because file uploads need FormData, not JSON,
+// and must NOT set a Content-Type header manually — the browser sets
+// the correct multipart boundary automatically.
+
+export async function apiUpload<T>(
+  path: string,
+  files: File[],
+  fieldName = "files"
+): Promise<T> {
+  const formData = new FormData();
+  files.forEach((file) => formData.append(fieldName, file));
+
+  const token = getToken();
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    method: "POST",
+    headers,
+    body: formData,
+  });
+
+  if (response.status === 401) {
+    clearToken();
+  }
+
+  if (!response.ok) {
+    let message = `Upload failed with status ${response.status}`;
+    try {
+      const errorBody = await response.json();
+      message = errorBody.detail || message;
+    } catch {
+      // ignore
+    }
+    throw new ApiError(response.status, message);
+  }
+
+  return response.json() as Promise<T>;
+}
+
+// ── Auth-specific helpers ───────────────────────────────────────
+//
+// These match the shapes of LoginRequest / TokenResponse in
+// backend/app/schemas/user.py — keep in sync if those change.
+
+export interface LoginRequest {
+  username: string;
+  password: string;
+}
+
+export interface TokenResponse {
+  access_token: string;
+  token_type: string;
+  user_id: number;
+  role: string;
+}
+
+export async function login(
+  credentials: LoginRequest
+): Promise<TokenResponse> {
+  const result = await apiFetch<TokenResponse>("/auth/login", {
+    method: "POST",
+    body: credentials,
+    skipAuth: true,
+  });
+  setToken(result.access_token);
+  return result;
+}
+
+export function logout(): void {
+  clearToken();
+}

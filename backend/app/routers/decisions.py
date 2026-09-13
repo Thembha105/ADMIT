@@ -141,6 +141,10 @@ def create_decision(
     Logging: Audit log entry created showing who made the decision and when.
     """
     try:
+        # REMOVED: the manual audit_service.log_change() call that used to
+        # follow this — decision_service.create_decision() (aliased from
+        # record_decision) already logs the creation internally. Calling
+        # log_change() again here wrote a second row for the same event.
         decision = decision_service.create_decision(
             db=db,
             application_id=data.application_id,
@@ -150,12 +154,6 @@ def create_decision(
             condition_text=data.condition_text,
             created_by=current_user.id,
         )
-        
-        audit_service.log_change(
-            db, "AdmissionDecision", decision.id, "decision_status",
-            None, data.decision_status, current_user.id,
-        )
-        
         db.commit()
         return decision
     except ValueError as e:

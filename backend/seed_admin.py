@@ -18,7 +18,7 @@ db = SessionLocal()
 # Check if an admin already exists to avoid creating duplicates
 existing = db.query(models.User).filter(models.User.username == "admin").first()
 if existing:
-    print(f"✓ Admin user 'admin' already exists (id={existing.id}). Nothing to do.")
+    print(f"Admin user 'admin' already exists (id={existing.id}). Nothing to do.")
 else:
     admin = models.User(
         email="admin@uct.ac.za",
@@ -31,7 +31,7 @@ else:
     db.add(admin)
     db.commit()
     db.refresh(admin)
-    print(f"✓ Created admin user (id={admin.id})")
+    print(f" Created admin user (id={admin.id})")
     print("  Username: admin")
     print("  Password: Zhwi khokhonda")
     print("  Change this password after your first login.")

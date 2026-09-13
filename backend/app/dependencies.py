@@ -21,7 +21,12 @@ if not SECRET_KEY:
         "generate one with: python -c \"import secrets; print(secrets.token_hex(32))\""
     )
 ALGORITHM = "HS256"
- 
+
+# How long an issued access token stays valid. Configurable via .env
+# (ACCESS_TOKEN_EXPIRE_HOURS) rather than hardcoded, since login and refresh
+# in auth.py both need the same value and shouldn't drift out of sync.
+ACCESS_TOKEN_EXPIRE_HOURS = int(os.getenv("ACCESS_TOKEN_EXPIRE_HOURS"))
+
 # tokenUrl points at the login endpoint that issues tokens. This is what was
 # missing before — oauth2_scheme was referenced but never created, so every
 # router that depended on get_current_user failed at import time.

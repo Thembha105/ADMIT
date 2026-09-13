@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from datetime import timedelta
 
 from app.database import get_db
-from app.dependencies import get_current_user
+from app.dependencies import get_current_user, ACCESS_TOKEN_EXPIRE_HOURS
 from app.services import user_service
 from app.schemas.user import LoginRequest, TokenResponse
 
@@ -63,7 +63,7 @@ def login(
         )
     
     # Generate JWT token
-    access_token_expires = timedelta(hours=24)  # Token valid for 24 hours
+    access_token_expires = timedelta(hours=ACCESS_TOKEN_EXPIRE_HOURS)
     token = user_service.generate_token(
         user_id=user.id,
         expires_delta=access_token_expires
@@ -103,7 +103,7 @@ def refresh_token(
       "role": "admin"
     }
     """
-    access_token_expires = timedelta(hours=24)
+    access_token_expires = timedelta(hours=ACCESS_TOKEN_EXPIRE_HOURS)
     token = user_service.generate_token(
         user_id=current_user.id,
         expires_delta=access_token_expires

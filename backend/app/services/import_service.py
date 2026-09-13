@@ -48,6 +48,7 @@ routers own the transaction, not services.
  
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import time
  
 from app.models import (
     Applicant,
@@ -198,12 +199,30 @@ def _parse_it_processing_sheet(rows: list[dict]) -> tuple[list[dict], list[str]]
                 invalid.append(f"Non-numeric mark '{raw_mark}' for {student_number}/{course_id}")
                 continue
             marks.append({"course_name": course_id, "mark": float(raw_mark), "source": MarkSource.EXTERNAL})
+
+        # ADDED: read the applicant's previous institution from the real
+        # column name confirmed against actual ASR export data — despite
+        # being labeled "Prev University+Degree", every sampled value was
+        # a plain institution name (e.g. "University of Ghana"), no degree
+        # title mixed in. Only institution is captured here; there's no
+        # column on Applicant for a previous degree TITLE as text (only
+        # the boolean correct_prev_degree/degree_completed flags below,
+        # which come from separate columns and were already working).
+        institution = row.get("Prev University+Degree") or None
+
         parsed.append({
             "student_number": student_number,
             "screening": {
                 "has_min_viable_marks": _to_bool(row.get("HasMinViableMarks")),
                 "correct_prev_degree": _to_bool(row.get("CorrectPrevDegree")),
                 "degree_completed": _to_bool(row.get("DegreeCompleted")),
+                # ADDED: "institution" rides in this same dict even though
+                # it isn't a screening flag — _import_it_processing_rows()
+                # applies every key in "screening" generically via setattr,
+                # matched by field name against the Applicant model, so
+                # adding it here is enough; no change needed to the
+                # function that consumes this dict.
+                "institution": institution,
             },
             "marks": marks,
         })
@@ -244,15 +263,27 @@ def _parse_motivations_sheet(rows: list[dict], headers: list) -> tuple[list[dict
 #N.B Upsert - updates a record if it exists or inserts a new record if it does not.
 
  
-def _get_or_create_applicant(db, row: dict, imported_by: int) -> tuple[Applicant, str]:
+def _get_or_create_applicant(db, row: dict, imported_by: int, applicant_cache: dict) -> tuple[Applicant, str]:
     """
     Returns (applicant, "created" | "updated" | "unchanged").
 
     Three-state for the same reason as _upsert_mark: with a bare bool, an applicant
     who already existed and had nothing change still got counted as "updated",
     inflating the import summary shown to the admin.
+
+    CHANGED: added applicant_cache — previously this ran one individual
+    SELECT per row (db.query(Applicant).filter_by(...).first()), meaning a
+    345-row import made 345 separate round-trips to Supabase just to check
+    "does this applicant already exist" before doing any real work. The
+    cache is now pre-populated ONCE (see _import_asr_rows) with every
+    existing applicant whose student_number appears anywhere in this
+    import's rows, via a single bulk query — this function just reads from
+    that in-memory dict instead of hitting the database again. When a NEW
+    applicant is created here, it's also added to applicant_cache so a
+    second row for the same student_number later in the same file (however
+    unlikely) correctly sees it as existing, not attempts a duplicate create.
     """
-    applicant = db.query(Applicant).filter_by(student_number=row["student_number"]).first()
+    applicant = applicant_cache.get(row["student_number"])
     if applicant is None:
         applicant = Applicant(
             student_number=row["student_number"],
@@ -264,6 +295,7 @@ def _get_or_create_applicant(db, row: dict, imported_by: int) -> tuple[Applicant
         db.add(applicant)
         db.flush()  # assign applicant.id without committing yet
         audit_service.log_change(db, "Applicant", applicant.id, "create", None, row["student_number"], imported_by)
+        applicant_cache[row["student_number"]] = applicant  # ADDED — see docstring above
         return applicant, "created"
 
     changed = False
@@ -279,18 +311,55 @@ def _get_or_create_applicant(db, row: dict, imported_by: int) -> tuple[Applicant
     return applicant, ("updated" if changed else "unchanged")
 
 
-def _get_or_create_application(db, applicant: Applicant, program_id: int, imported_by: int) -> tuple[Application, str]:
-    application = db.query(Application).filter_by(applicant_id=applicant.id, program_id=program_id).first()
+def _get_or_create_application(db, applicant: Applicant, program_id: int, imported_by: int, application_cache: dict) -> tuple[Application, str]:
+    """
+    CHANGED: added application_cache — same reasoning as
+    _get_or_create_applicant's applicant_cache above. Previously one
+    individual SELECT per row; now a single bulk query pre-fetches every
+    existing Application for this program (see _import_asr_rows), keyed by
+    applicant_id, and this function just reads from that dict.
+    """
+    application = application_cache.get(applicant.id)
     if application is None:
         application = Application(applicant_id=applicant.id, program_id=program_id, status=ApplicationStatus.APPLIED)
         db.add(application)
         db.flush()
         audit_service.log_change(db, "Application", application.id, "create", None, "applied", imported_by)
+        application_cache[applicant.id] = application  # ADDED — see docstring above
         return application, "created"
     return application, "unchanged"
  
  
-def _upsert_mark(db, applicant: Applicant, mark_row: dict, imported_by: int) -> tuple[Mark, str]:
+def _mark_key(applicant_id: int, source, course_id, course_name) -> tuple:
+    """
+    ADDED: builds the dict key used by the pre-fetched mark cache. Mirrors
+    exactly the lookup _upsert_mark used to do as a database query — UCT
+    marks are identified by course_id, external marks by course_name (see
+    _upsert_mark's docstring for why the keying differs by source).
+    """
+    identifier = course_name if source == MarkSource.EXTERNAL else course_id
+    return (applicant_id, source, identifier)
+
+
+def _build_mark_cache(db, applicant_ids: list[int]) -> dict:
+    """
+    ADDED: one bulk query fetching every existing mark belonging to the
+    applicants a sheet touches, keyed the same way _upsert_mark looks marks
+    up. Replaces the per-mark SELECT that _upsert_mark used to run itself —
+    that was ~800 round-trips per marks sheet (~160s at the ~200ms latency
+    measured against Supabase).
+    """
+    if not applicant_ids:
+        return {}
+    marks = db.query(Mark).filter(Mark.applicant_id.in_(applicant_ids)).all()
+    return {
+        _mark_key(m.applicant_id, m.source, m.course_id, m.course_name): m
+        for m in marks
+    }
+
+
+def _upsert_mark(db, applicant: Applicant, mark_row: dict, imported_by: int,
+                 mark_cache: dict, pending_audits: list) -> tuple[Mark, str]:
     """
     Upsert a single mark. Returns (mark, "created" | "updated" | "unchanged").
 
@@ -303,18 +372,26 @@ def _upsert_mark(db, applicant: Applicant, mark_row: dict, imported_by: int) -> 
     The three-state return (rather than a bare bool) is what lets the caller tell
     marks_created apart from marks_updated — a plain "did anything change" boolean
     conflates the two and leaves marks_updated permanently at zero.
+
+    CHANGED (performance): two round-trips per mark have been removed.
+      1. The db.query(Mark).filter_by(...).first() lookup is gone — the
+         caller now pre-fetches all relevant marks in one bulk query
+         (_build_mark_cache) and passes the dict in.
+      2. The db.flush() after creating a new mark is gone. It existed only
+         to get mark.id for the audit log entry. Instead, newly created
+         marks are appended to pending_audits, and the CALLER flushes once
+         for the whole sheet and then writes those audit entries with the
+         now-assigned IDs. Same audit trail, ~400x fewer flushes.
+
+    Updates still log immediately — an existing mark already has an id, so
+    there's nothing to wait for.
     """
     source = mark_row["source"]
     course_id = mark_row.get("course_id")
     course_name = mark_row.get("course_name")
 
-    # Match on whichever identifier this source actually populates.
-    lookup = {"applicant_id": applicant.id, "source": source}
-    if source == MarkSource.EXTERNAL:
-        lookup["course_name"] = course_name
-    else:
-        lookup["course_id"] = course_id
-    existing = db.query(Mark).filter_by(**lookup).first()
+    key = _mark_key(applicant.id, source, course_id, course_name)
+    existing = mark_cache.get(key)
 
     if existing is None:
         mark = Mark(
@@ -323,23 +400,66 @@ def _upsert_mark(db, applicant: Applicant, mark_row: dict, imported_by: int) -> 
             mark=mark_row["mark"],
             course_id=course_id,
             course_name=course_name,
+            # Fix #4 — these two were previously dropped entirely, silently
+            # defeating the institution-equivalency feature. Kept here.
+            prev_institution=mark_row.get("prev_institution"),
+            equivalency_adjustment=mark_row.get("equivalency_adjustment") or 1.0,
             verified=False,
             status=MarkStatus.PENDING_VERIFICATION,
         )
         db.add(mark)
-        db.flush()
-        audit_service.log_change(db, "Mark", mark.id, "create", None, mark_row["mark"], imported_by)
+        # CHANGED: no db.flush() here — deferred to the caller. The audit
+        # entry can't be written yet (mark.id doesn't exist until the flush),
+        # so it's queued instead.
+        pending_audits.append((mark, mark_row["mark"]))
+        mark_cache[key] = mark  # so a duplicate row later in the same sheet updates rather than re-creates
         return mark, "created"
+
+    changed = False
 
     if existing.mark != mark_row["mark"]:
         audit_service.log_change(db, "Mark", existing.id, "mark", existing.mark, mark_row["mark"], imported_by)
         existing.mark = mark_row["mark"]
         existing.status = MarkStatus.PENDING_VERIFICATION  # changed mark needs re-verification
         existing.verified = False
-        return existing, "updated"
+        changed = True
 
-    return existing, "unchanged"
+    # Fix #4 — equivalency/institution corrections on update. Only applies
+    # when the caller actually supplied a value, so a plain UCT marks
+    # re-import never wipes an external mark's institution data with None.
+    new_adjustment = mark_row.get("equivalency_adjustment")
+    if new_adjustment is not None and existing.equivalency_adjustment != new_adjustment:
+        audit_service.log_change(
+            db, "Mark", existing.id, "equivalency_adjustment",
+            existing.equivalency_adjustment, new_adjustment, imported_by,
+        )
+        existing.equivalency_adjustment = new_adjustment
+        changed = True
 
+    new_institution = mark_row.get("prev_institution")
+    if new_institution is not None and existing.prev_institution != new_institution:
+        audit_service.log_change(
+            db, "Mark", existing.id, "prev_institution",
+            existing.prev_institution, new_institution, imported_by,
+        )
+        existing.prev_institution = new_institution
+        changed = True
+
+    return existing, ("updated" if changed else "unchanged")
+
+
+def _flush_pending_mark_audits(db, pending_audits: list, imported_by: int) -> None:
+    """
+    ADDED: writes the audit entries for marks created during a sheet import.
+
+    Must be called AFTER a db.flush(), not before — newly created Mark
+    objects have no id until they're flushed, and AuditLog.record_id needs
+    that id. This is the other half of the deferred-flush change described
+    in _upsert_mark: one flush per sheet instead of one per mark.
+    """
+    for mark, value in pending_audits:
+        audit_service.log_change(db, "Mark", mark.id, "create", None, value, imported_by)
+    pending_audits.clear()
 
 # DEDUPLICATION : re-derives what the "Extracted" sheet currently computes by hand
 
@@ -348,44 +468,63 @@ def deduplicate(db, applicant_ids: list[int]) -> list[FlaggedRow]:
     Flags applicants who need manual admin attention:
       - Applied to both CSC05 and CSC06 (two Application rows, same applicant)
       - Applied to the wrong stream given their marks (e.g. CSC05 with no UCT marks on file)
- 
+
     Does not resolve these automatically — mirrors the current manual process
     of correcting the plan code by hand after review.
+
+    CHANGED: this used to run 2-3 separate database queries PER APPLICANT
+    inside the loop (a .get() for the applicant, a filter_by().all() for
+    their applications, and a filter_by().count() for their UCT marks).
+    For a 345-applicant import that was ~1,000 sequential round-trips —
+    measured at ~200ms each against Supabase, roughly 3.5 minutes spent
+    here alone, on what is only a reporting/flagging step.
+
+    Now uses exactly 3 bulk queries regardless of applicant count, with the
+    per-applicant logic done in memory. Behaviour is identical — same flags,
+    same reasons, same order — only the number of database trips changed.
     """
+    if not applicant_ids:
+        return []
+
+    # Query 1: all the applicants themselves, in one go.
+    applicants = db.query(Applicant).filter(Applicant.id.in_(applicant_ids)).all()
+
+    # Query 2: how many applications each of them has. Counted in memory
+    # from a single fetch rather than one COUNT query per applicant.
+    applications = db.query(Application).filter(Application.applicant_id.in_(applicant_ids)).all()
+    application_counts: dict[int, int] = {}
+    for app in applications:
+        application_counts[app.applicant_id] = application_counts.get(app.applicant_id, 0) + 1
+
+    # Query 3: which applicants have at least one UCT mark. Only the
+    # applicant_id column is fetched — we only need set membership here,
+    # not the mark rows themselves.
+    uct_mark_rows = (
+        db.query(Mark.applicant_id)
+        .filter(Mark.applicant_id.in_(applicant_ids), Mark.source == MarkSource.UCT)
+        .distinct()
+        .all()
+    )
+    applicants_with_uct_marks = {row[0] for row in uct_mark_rows}
+
     flagged = []
-    for applicant_id in applicant_ids:
-        applicant = db.query(Applicant).get(applicant_id)
-        applications = db.query(Application).filter_by(applicant_id=applicant_id).all()
-        if len(applications) > 1:
+    for applicant in applicants:
+        if application_counts.get(applicant.id, 0) > 1:
             flagged.append(FlaggedRow(
                 student_number=applicant.student_number,
                 reason="Applied to more than one programme (CSC05 + CSC06)",
                 sheet="asr",
             ))
-        if applicant.source == ApplicantPathway.CSC05:
-            has_uct_marks = db.query(Mark).filter_by(applicant_id=applicant_id, source=MarkSource.UCT).count() > 0
-            if not has_uct_marks:
-                flagged.append(FlaggedRow(
-                    student_number=applicant.student_number,
-                    reason="Marked CSC05 (internal) but has no UCT marks on file",
-                    sheet="uct_marks",
-                ))
+        if applicant.source == ApplicantPathway.CSC05 and applicant.id not in applicants_with_uct_marks:
+            flagged.append(FlaggedRow(
+                student_number=applicant.student_number,
+                reason="Marked CSC05 (internal) but has no UCT marks on file",
+                sheet="uct_marks",
+            ))
     return flagged
- 
- 
-# PER-SHEET IMPORTERS
-#
-# One function per recognized sheet type. Previously these were four inline
-# elif-blocks inside import_snapshot(), which made that function ~94 lines and
-# four levels deep. Splitting them out means each can be read — and tested —
-# on its own, and import_snapshot() becomes a thin dispatcher.
-#
-# Each takes the already-parsed rows and mutates `result` / `touched_applicant_ids`
-# in place, so the counters stay in one object rather than being threaded back
-# through four different return values.
 
-
-def _resolve_applicant(db, student_number: str, result: ImportResult) -> Applicant | None:
+def _resolve_applicant(db, student_number: str, result: ImportResult,
+                       applicant_cache: dict) -> Applicant | None:
     """
     Look up an existing applicant by student number, counting a miss as a skipped row.
 
@@ -394,46 +533,203 @@ def _resolve_applicant(db, student_number: str, result: ImportResult) -> Applica
     missing or hadn't been imported yet — that's a row we skip and report, not an
     applicant we invent from a marks row (which would create a half-populated
     record with no name or pathway).
+
+    CHANGED: added applicant_cache. This used to run its own
+    db.query(...).first() on every single call — one network round-trip per
+    row, across three different sheets (~460 trips for a full import, ~90
+    seconds at the ~200ms latency measured against Supabase). The caller now
+    pre-fetches every applicant it will need in ONE bulk query (see
+    _build_applicant_cache below) and passes the dict in; this function just
+    reads from memory.
     """
-    applicant = db.query(Applicant).filter_by(student_number=student_number).first()
+    applicant = applicant_cache.get(student_number)
     if applicant is None:
         result.rows_skipped += 1
         return None
     return applicant
 
 
+def _build_applicant_cache(db, student_numbers: list[str]) -> dict:
+    """
+    ADDED: one bulk query fetching every applicant referenced by a sheet's
+    rows, keyed by student_number — replaces the per-row lookups that
+    _resolve_applicant used to do itself. Called once per sheet, before its
+    row loop starts.
+    """
+    if not student_numbers:
+        return {}
+    applicants = (
+        db.query(Applicant)
+        .filter(Applicant.student_number.in_(student_numbers))
+        .all()
+    )
+    return {a.student_number: a for a in applicants}
+
 def _import_asr_rows(db, rows: list[dict], program_id: int, imported_by: int,
                      result: ImportResult, touched: set) -> None:
-    """ASR is the only sheet that creates applicants and applications."""
+    """
+    ASR is the only sheet that creates applicants and applications.
+
+    CHANGED (performance): restructured into phases so that all new
+    applicants are written in ONE flush and all new applications in a
+    second, rather than one flush per row.
+
+    Previously this called _get_or_create_applicant and
+    _get_or_create_application per row, each of which flushed immediately to
+    obtain the new row's id for its audit-log entry — 272 + 272 = ~544
+    sequential round-trips for a full import (~168s measured, at the ~200ms
+    latency against Supabase).
+
+    The phased structure exists because of an ordering constraint: an
+    Application needs its Applicant's id, and an audit entry needs its
+    record's id, and ids only exist after a flush. So: stage all applicants
+    -> flush once -> ids now exist -> write their audit entries AND build
+    the applications that reference them -> flush once -> write the
+    applications' audit entries.
+
+    NOTE: _get_or_create_applicant() and _get_or_create_application() are no
+    longer called from anywhere after this change (this was their only call
+    site). They're left in place for now rather than deleted, since they
+    document the original per-row semantics this function now implements in
+    bulk — worth removing in a later cleanup pass if nothing else adopts them.
+    """
     parsed, invalid = _parse_asr_sheet(rows)
     result.rows_skipped += len(invalid)
 
+    if not parsed:
+        return
+
+    # PHASE 1 — bulk pre-fetch what already exists (unchanged in spirit from
+    # the earlier fix, just kept local to this function now).
+    student_numbers = [row["student_number"] for row in parsed]
+    existing_applicants = (
+        db.query(Applicant).filter(Applicant.student_number.in_(student_numbers)).all()
+    )
+    applicant_cache = {a.student_number: a for a in existing_applicants}
+
+    existing_applicant_ids = [a.id for a in existing_applicants]
+    existing_applications = (
+        db.query(Application)
+        .filter(Application.applicant_id.in_(existing_applicant_ids),
+                Application.program_id == program_id)
+        .all()
+        if existing_applicant_ids else []
+    )
+    application_cache = {app.applicant_id: app for app in existing_applications}
+
+    # PHASE 2 — decide create vs update for every row, in memory. New
+    # applicants are staged with db.add() but NOT flushed yet; their audit
+    # entries are queued until ids exist.
+    pending_applicant_audits: list = []
+
     for row in parsed:
-        applicant, applicant_outcome = _get_or_create_applicant(db, row, imported_by)
-        touched.add(applicant.id)
-        if applicant_outcome == "created":
+        applicant = applicant_cache.get(row["student_number"])
+
+        if applicant is None:
+            applicant = Applicant(
+                student_number=row["student_number"],
+                first_name=row["first_name"],
+                last_name=row["last_name"],
+                email=row.get("email"),
+                source=row["source"],
+            )
+            db.add(applicant)
+            applicant_cache[row["student_number"]] = applicant
+            pending_applicant_audits.append((applicant, row["student_number"]))
             result.applicants_created += 1
-        elif applicant_outcome == "updated":
+            continue
+
+        changed = False
+        for field_name in ("first_name", "last_name", "email"):
+            new_value = row.get(field_name)
+            if new_value and getattr(applicant, field_name) != new_value:
+                audit_service.log_change(
+                    db, "Applicant", applicant.id, field_name,
+                    getattr(applicant, field_name), new_value, imported_by,
+                )
+                setattr(applicant, field_name, new_value)
+                changed = True
+        if changed:
             result.applicants_updated += 1
 
-        _, application_outcome = _get_or_create_application(db, applicant, program_id, imported_by)
-        if application_outcome == "created":
-            result.applications_created += 1
+    # PHASE 3 — the single flush that assigns ids to every newly staged
+    # applicant, replacing ~272 individual ones.
+    db.flush()
 
+    for applicant, student_number in pending_applicant_audits:
+        audit_service.log_change(db, "Applicant", applicant.id, "create", None, student_number, imported_by)
 
+    # PHASE 4 — applications. Every applicant now has an id (whether it
+    # existed before or was just created above), so these can all be staged
+    # together and flushed once.
+    pending_application_audits: list = []
+
+    for row in parsed:
+        applicant = applicant_cache.get(row["student_number"])
+        if applicant is None:
+            continue  # shouldn't happen — every row either matched or was created above
+        touched.add(applicant.id)
+
+        if applicant.id in application_cache:
+            continue  # already applied to this programme
+
+        application = Application(
+            applicant_id=applicant.id,
+            program_id=program_id,
+            status=ApplicationStatus.APPLIED,
+        )
+        db.add(application)
+        application_cache[applicant.id] = application
+        pending_application_audits.append(application)
+        result.applications_created += 1
+
+    # PHASE 5 — second and final flush, then the applications' audit entries.
+    db.flush()
+
+    for application in pending_application_audits:
+        audit_service.log_change(db, "Application", application.id, "create", None, "applied", imported_by)
 def _import_uct_marks_rows(db, rows: list[dict], imported_by: int,
                            result: ImportResult, touched: set) -> None:
-    """UCTMarks (CSC05 pathway) — attaches marks to applicants ASR already created."""
+    """
+    UCTMarks (CSC05 pathway) — attaches marks to applicants ASR already created.
+
+    CHANGED (performance): restructured from "one round-trip per mark" to
+    "three round-trips per sheet". Previously this loop did, per row: one
+    query to resolve the applicant, then per mark, one query to check for an
+    existing mark plus one flush to assign its id. At ~400 marks that was
+    ~900 sequential round-trips (~155s measured, at ~200ms latency each).
+
+    Now: two bulk pre-fetch queries before the loop, the loop itself touching
+    only in-memory dicts, then a single flush at the end and the deferred
+    audit entries written once ids exist.
+    """
     parsed, invalid = _parse_uct_marks_sheet(rows)
     result.rows_skipped += len(invalid)
 
+    if not parsed:
+        return
+
+    # ADDED: bulk pre-fetch #1 — every applicant this sheet references.
+    applicant_cache = _build_applicant_cache(db, [row["student_number"] for row in parsed])
+
+    # ADDED: bulk pre-fetch #2 — every existing mark belonging to those
+    # applicants, so _upsert_mark can decide create-vs-update from memory.
+    mark_cache = _build_mark_cache(db, [a.id for a in applicant_cache.values()])
+
+    pending_audits: list = []
+
     for row in parsed:
-        applicant = _resolve_applicant(db, row["student_number"], result)
+        applicant = _resolve_applicant(db, row["student_number"], result, applicant_cache)
         if applicant is None:
             continue
         touched.add(applicant.id)
-        _, outcome = _upsert_mark(db, applicant, row, imported_by)
+        _, outcome = _upsert_mark(db, applicant, row, imported_by, mark_cache, pending_audits)
         _count_mark_outcome(result, outcome)
+
+    # ADDED: the single flush that replaces ~400 individual ones, then the
+    # audit entries that were waiting on the ids it assigns.
+    db.flush()
+    _flush_pending_mark_audits(db, pending_audits, imported_by)
 
 
 def _import_it_processing_rows(db, rows: list[dict], imported_by: int,
@@ -442,16 +738,36 @@ def _import_it_processing_rows(db, rows: list[dict], imported_by: int,
     ITApplicationProcessing (CSC06 pathway) — carries BOTH the manual screening
     flags and the applicant's external transcript marks, which is why it does two
     things where the other importers do one.
+
+    CHANGED (performance): same restructuring as _import_uct_marks_rows —
+    bulk pre-fetch the applicants and their existing marks once, work from
+    memory in the loop, then one flush plus the deferred mark audits at the
+    end. Previously ~1,100 sequential round-trips for this sheet (~186s
+    measured at ~200ms latency each).
     """
     parsed, invalid = _parse_it_processing_sheet(rows)
     result.rows_skipped += len(invalid)
 
+    if not parsed:
+        return
+
+    # ADDED: the two bulk pre-fetch queries — see _import_uct_marks_rows.
+    applicant_cache = _build_applicant_cache(db, [row["student_number"] for row in parsed])
+    mark_cache = _build_mark_cache(db, [a.id for a in applicant_cache.values()])
+
+    pending_audits: list = []
+
     for row in parsed:
-        applicant = _resolve_applicant(db, row["student_number"], result)
+        applicant = _resolve_applicant(db, row["student_number"], result, applicant_cache)
         if applicant is None:
             continue
         touched.add(applicant.id)
 
+        # Fix #5b — applicant_changed tracks whether ANY screening/institution
+        # field actually changed, so result.applicants_updated is incremented
+        # once per applicant (not once per field, and not never — which was
+        # the original bug: this function never touched that counter at all).
+        applicant_changed = False
         for field_name, value in row["screening"].items():
             if value is not None and getattr(applicant, field_name) != value:
                 audit_service.log_change(
@@ -459,20 +775,46 @@ def _import_it_processing_rows(db, rows: list[dict], imported_by: int,
                     getattr(applicant, field_name), value, imported_by,
                 )
                 setattr(applicant, field_name, value)
+                applicant_changed = True
+
+        if applicant_changed:
+            result.applicants_updated += 1
 
         for mark_row in row["marks"]:
-            _, outcome = _upsert_mark(db, applicant, mark_row, imported_by)
+            _, outcome = _upsert_mark(db, applicant, mark_row, imported_by, mark_cache, pending_audits)
             _count_mark_outcome(result, outcome)
 
+    # ADDED: single flush + deferred audits, replacing the per-mark versions.
+    db.flush()
+    _flush_pending_mark_audits(db, pending_audits, imported_by)
 
 def _import_motivations_rows(db, rows: list[dict], headers: list, imported_by: int,
                              result: ImportResult, touched: set) -> None:
-    """Microsoft Forms motivations export — matched to applicants by student number."""
+    """
+    Microsoft Forms motivations export — matched to applicants by student number.
+
+    CHANGED (performance): now uses the same bulk applicant pre-fetch as the
+    other sheet importers, rather than one lookup query per row.
+
+    NOTE (unresolved, separate from performance): in the last full-file test
+    this sheet reported 189 rows but completed in 0.0s, which means
+    _parse_motivations_sheet returned nothing at all — no applicant lookups
+    ran, no motivations were imported. That's a parsing bug, not a speed
+    result. Worth investigating: the motivation column is matched by header
+    text, so a mismatch between the expected header and the real Microsoft
+    Forms export column name would produce exactly this silent no-op.
+    """
     parsed, invalid = _parse_motivations_sheet(rows, headers)
     result.rows_skipped += len(invalid)
 
+    if not parsed:
+        return
+
+    # ADDED: bulk applicant pre-fetch — see _import_uct_marks_rows.
+    applicant_cache = _build_applicant_cache(db, [row["student_number"] for row in parsed])
+
     for row in parsed:
-        applicant = _resolve_applicant(db, row["student_number"], result)
+        applicant = _resolve_applicant(db, row["student_number"], result, applicant_cache)
         if applicant is None:
             continue
         touched.add(applicant.id)
@@ -520,7 +862,17 @@ def import_snapshot(db, files: list, program_id: int, imported_by: int) -> Impor
     This function's only job is dispatch: identify each sheet, hand it to the right
     importer, and collect the result. The actual per-sheet work lives in the
     _import_*_rows functions above.
+
+    ADDED (TEMPORARY — performance diagnosis only): the [TIMING] print
+    statements below. A full 345-row import was taking 14+ minutes and it
+    wasn't clear which phase was responsible, so each sheet type and the
+    deduplicate step are timed separately. These prints go to the uvicorn
+    console, not to the API response. REMOVE ALL OF THEM once import
+    performance is resolved — they are diagnostic scaffolding, not
+    production logging.
     """
+    _t_total = time.perf_counter()
+
     result = ImportResult()
     touched_applicant_ids: set[int] = set()
 
@@ -541,6 +893,9 @@ def import_snapshot(db, files: list, program_id: int, imported_by: int) -> Impor
 
             result.sheets_detected.append(f"{filename}:{sheet_name} ({sheet_type})")
 
+            # ADDED (temporary): per-sheet timing — see docstring note.
+            _t_sheet = time.perf_counter()
+
             if sheet_type == "asr":
                 _import_asr_rows(db, rows, program_id, imported_by, result, touched_applicant_ids)
             elif sheet_type == "uct_marks":
@@ -550,7 +905,17 @@ def import_snapshot(db, files: list, program_id: int, imported_by: int) -> Impor
             elif sheet_type == "motivations":
                 _import_motivations_rows(db, rows, headers, imported_by, result, touched_applicant_ids)
 
+            print(f"[TIMING] sheet '{sheet_name}' ({sheet_type}, {len(rows)} rows) "
+                  f"took {time.perf_counter() - _t_sheet:.1f}s")
+
+    # ADDED (temporary): deduplicate timing — this step was identified as a
+    # likely major cost (it previously ran 2-3 queries per applicant).
+    _t_dedup = time.perf_counter()
     result.flagged = deduplicate(db, list(touched_applicant_ids))
+    print(f"[TIMING] deduplicate ({len(touched_applicant_ids)} applicants) "
+          f"took {time.perf_counter() - _t_dedup:.1f}s")
+
+    print(f"[TIMING] import_snapshot TOTAL: {time.perf_counter() - _t_total:.1f}s")
     return result
 
 

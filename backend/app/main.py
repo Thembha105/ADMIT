@@ -32,6 +32,7 @@ from app.routers import (
     decisions,
     audit,
     imports,
+    stats,
 )
 
 # Initialize FastAPI app
@@ -96,6 +97,9 @@ app.include_router(audit.router)
 
 # Batch Imports (ASR Data)
 app.include_router(imports.router)
+
+# ADDED: Dashboard Statistics (aggregate counts across applicants/applications/decisions)
+app.include_router(stats.router)
 
 # HEALTH CHECK ENDPOINT:
 

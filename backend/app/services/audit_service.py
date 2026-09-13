@@ -46,7 +46,18 @@ def log_change(db, table_name: str, record_id: int, field_changed: str, old_valu
         timestamp=datetime.now(timezone.utc),
     )
     db.add(entry)
-    db.flush()  # router commits, same convention as every other service
+    # CHANGED: removed db.flush() that used to be here. Every flush is a
+    # network round-trip to the database — measured at ~200ms against our
+    # Supabase instance — and a full 345-row import writes ~2,000 audit
+    # entries, so this one line was costing roughly 6-7 minutes of pure
+    # network waiting per import.
+    #
+    # Verified safe: log_change() is called from 31 places across the
+    # codebase and NONE of them use the returned object or its .id, so
+    # nothing needs this row to exist in the database yet. db.add() still
+    # registers it with the session; the router's existing db.commit()
+    # writes it at the end of the request — same data, same transaction,
+    # just not one round-trip per entry.
     return entry
 
 

@@ -118,7 +118,95 @@ def update_applicant(db, applicant_id: int, updates: dict, updated_by: int) -> A
     return applicant
  
 
+def list_applicants_for_program(db, program_id: int) -> list[dict]:
+    """
+    ADDED: composite list view backing the Applicants page.
 
+    The page needs data spanning four tables — Applicant (identity, pathway),
+    Application (lifecycle status), AdmissionDecision (latest decision), and
+    Mark (computed average). The existing search_applicants() returns only
+    Applicant rows, which is why the frontend previously had no real data
+    source for its status/decision/average columns and used mock data instead.
+
+    Deliberately built with bulk queries (5 total, regardless of applicant
+    count) rather than per-applicant lookups — see MANUAL_TESTING_LOG.md
+    Test 12: the per-row query pattern is what made imports take 25 minutes
+    against a remote database, and the same mistake here would make this page
+    unusable at 300+ applicants.
+
+    `average` is None for any applicant whose marks aren't VERIFIED yet —
+    mark_service.calculate_average deliberately ignores unverified marks, and
+    every imported mark starts as PENDING_VERIFICATION. The frontend shows
+    these as "—" rather than 0, since "no verified marks" and "scored zero"
+    are genuinely different things.
+    """
+    from app.models import Application, AdmissionDecision, Mark, MarkStatus
+
+    # Query 1 — applications for this program (defines who's on the page).
+    applications = db.query(Application).filter_by(program_id=program_id).all()
+    if not applications:
+        return []
+
+    applicant_ids = [a.applicant_id for a in applications]
+    application_by_applicant = {a.applicant_id: a for a in applications}
+
+    # Query 2 — the applicants themselves.
+    applicants = db.query(Applicant).filter(Applicant.id.in_(applicant_ids)).all()
+
+    # Query 3 — every decision for those applications, newest first. Grouped
+    # in memory so only the latest per application is kept, rather than
+    # running a separate "latest decision" query per applicant.
+    application_ids = [a.id for a in applications]
+    decisions = (
+        db.query(AdmissionDecision)
+        .filter(AdmissionDecision.application_id.in_(application_ids))
+        .order_by(AdmissionDecision.decision_date.desc())
+        .all()
+    )
+    latest_decision_by_application: dict[int, AdmissionDecision] = {}
+    for decision in decisions:
+        # First one seen per application wins — the query is already sorted newest-first.
+        latest_decision_by_application.setdefault(decision.application_id, decision)
+
+    # Query 4 — all VERIFIED marks for these applicants, averaged in memory.
+    verified_marks = (
+        db.query(Mark)
+        .filter(Mark.applicant_id.in_(applicant_ids), Mark.status == MarkStatus.VERIFIED)
+        .all()
+    )
+    marks_by_applicant: dict[int, list] = {}
+    for mark in verified_marks:
+        marks_by_applicant.setdefault(mark.applicant_id, []).append(mark)
+
+    rows = []
+    for applicant in applicants:
+        application = application_by_applicant.get(applicant.id)
+        decision = latest_decision_by_application.get(application.id) if application else None
+
+        applicant_marks = marks_by_applicant.get(applicant.id, [])
+        if applicant_marks:
+            # Mirrors mark_service.calculate_average's formula exactly
+            # (mark * equivalency_adjustment), kept consistent so this page
+            # and the ranking engine never disagree about an applicant's average.
+            average = sum(m.mark * m.equivalency_adjustment for m in applicant_marks) / len(applicant_marks)
+        else:
+            average = None
+
+        rows.append({
+            "id": applicant.id,
+            "student_number": applicant.student_number,
+            "first_name": applicant.first_name,
+            "last_name": applicant.last_name,
+            "source": applicant.source.value if applicant.source else None,
+            "institution": applicant.institution,
+            "application_id": application.id if application else None,
+            "application_status": application.status.value if application else None,
+            "decision_status": decision.decision_status.value if decision else None,
+            "average": round(average, 2) if average is not None else None,
+            "marks_count": len(applicant_marks),
+        })
+
+    return rows
 
 
 

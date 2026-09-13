@@ -238,3 +238,42 @@ def import_external_marks(
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Import failed: {str(e)}")
+
+# ════════════════════════════════════════════════════════════════════════════
+# UPDATE - Bulk-verify all pending marks for a program
+# ════════════════════════════════════════════════════════════════════════════
+
+@router.post("/verify-all/{program_id}")
+def verify_all_pending_marks(
+    program_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(require_permission("verify_mark")),
+):
+    """
+    ADDED: verifies every pending mark for a program in one action.
+
+    Exists because imports create marks as PENDING_VERIFICATION, and
+    unverified marks are excluded from every average and ranking — so a
+    freshly imported cohort has no usable averages at all until verification
+    happens. With hundreds of marks per import, the per-mark endpoint above
+    isn't a practical way to get there.
+
+    See mark_service.verify_all_pending_for_program's docstring for the full
+    reasoning, including the open question about transcript upload that makes
+    per-mark review meaningful.
+
+    Permission: "verify_mark" — same as the single-mark endpoint (admin and
+    convener, per user_service.PERMISSIONS).
+    """
+    try:
+        summary = mark_service.verify_all_pending_for_program(
+            db, program_id, verified_by=current_user.id
+        )
+        db.commit()
+        return summary
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Bulk verification failed: {str(e)}")

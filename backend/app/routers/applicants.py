@@ -232,3 +232,40 @@ def get_applicant_full(
     )
     
     return applicant
+
+# ════════════════════════════════════════════════════════════════════════════
+# READ - Composite list for the Applicants page (identity + status + decision + average)
+# ════════════════════════════════════════════════════════════════════════════
+
+@router.get("/list/{program_id}")
+def list_applicants_for_program(
+    program_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(require_permission("view_all")),
+):
+    """
+    ADDED: backs the Applicants page, which needs data spanning four tables
+    (Applicant, Application, AdmissionDecision, Mark) in a single response.
+
+    The existing GET /api/applicants/ returns ApplicantResponse only — no
+    application status, no decision, no average — which is why that page had
+    no real data source and ran on mock data until now.
+
+    No response_model: the shape is a composite dict assembled by the
+    service, not a single ORM object, so there's no existing schema that
+    matches it. The service returns plain dicts with exactly the fields
+    listed below and nothing else, so there's no risk of leaking internal
+    fields the way a bare ORM object would.
+
+    Returns per applicant:
+      id, student_number, first_name, last_name, source, institution,
+      application_id, application_status, decision_status, average, marks_count
+
+    `average` is null when an applicant has no VERIFIED marks — which is the
+    case for every freshly imported applicant, since imports create marks as
+    PENDING_VERIFICATION by design. See the bulk-verify endpoint in marks.py.
+    """
+    try:
+        return applicant_service.list_applicants_for_program(db, program_id)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to list applicants: {str(e)}")

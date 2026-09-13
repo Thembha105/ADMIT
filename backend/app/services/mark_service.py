@@ -233,3 +233,55 @@ def import_external_marks(db, file_bytes: bytes, filename: str, imported_by: int
 
     return {"created": created, "updated": updated, "errors": errors, "flagged": 0,
             "message": "Import complete"}
+
+def verify_all_pending_for_program(db, program_id: int, verified_by: int) -> dict:
+    """
+    ADDED: bulk-verifies every PENDING_VERIFICATION mark belonging to
+    applicants who have an application to this program.
+
+    WHY THIS EXISTS — read before assuming it's a shortcut:
+    verify_mark() above is the per-mark review path, and it exists so a human
+    can compare a mark against its source document before it influences an
+    admission decision. But the system currently has NO document upload or
+    viewer (the ApplicantDocument model exists in models.py but nothing reads
+    or writes it, and transcript upload was never requested by the client).
+    So per-mark review has nothing to compare against — a convener clicking
+    through 556 marks would be confirming numbers against nothing.
+
+    Given that, this endpoint is honest about what verification currently
+    means here: an admin/convener signing off that an import ran correctly,
+    not a per-number document check. If transcript upload is ever added, the
+    per-mark path in verify_mark() becomes meaningful again and this should
+    be reconsidered — deliberately NOT deleted or replaced, so both paths
+    remain available.
+
+    Bulk-queried and single-flushed, not one round-trip per mark — same
+    reasoning as import_service's batching (see MANUAL_TESTING_LOG Test 12).
+    """
+    from app.models import Application
+
+    applicant_ids = [
+        row[0] for row in
+        db.query(Application.applicant_id).filter(Application.program_id == program_id).distinct().all()
+    ]
+    if not applicant_ids:
+        return {"verified_count": 0, "message": "No applicants found for this program"}
+
+    pending = (
+        db.query(Mark)
+        .filter(Mark.applicant_id.in_(applicant_ids), Mark.status == MarkStatus.PENDING_VERIFICATION)
+        .all()
+    )
+
+    for mark in pending:
+        mark.status = MarkStatus.VERIFIED
+        mark.verified = True
+        audit_service.log_change(
+            db, "Mark", mark.id, "status",
+            MarkStatus.PENDING_VERIFICATION, MarkStatus.VERIFIED, verified_by,
+        )
+
+    return {
+        "verified_count": len(pending),
+        "message": f"{len(pending)} marks verified",
+    }

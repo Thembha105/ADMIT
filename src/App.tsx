@@ -52,13 +52,16 @@ function App() {
                                                  <ASRImport role={role as Role}/> 
                                             </ProtectedRoute>} /> 
           
-          {/* Criteria - All authenticated users can view, but convenor can edit */}
+          {/* Criteria - All authenticated users can view, but convener can edit */}
           <Route path="/criteria" element={<ProtectedRoute role={role}>
                                                  <Criteria role={role as Role}/> 
                                             </ProtectedRoute>} />
           
-          {/* Decisions - Admin, convenor, and committee can access */}
-          <Route path="/decisions" element={<ProtectedRoute role={role} allowedRoles={["admin", "convenor", "committee"]}>
+          {/* CHANGED: "convenor" -> "convener", "committee" -> "committee_member" —
+              matches the real backend role strings, now returned by Login.tsx's
+              real login() call for every role, not just admin. */}
+          {/* Decisions - Admin, convener, and committee_member can access */}
+          <Route path="/decisions" element={<ProtectedRoute role={role} allowedRoles={["admin", "convener", "committee_member"]}>
                                                  <Decisions role={role as Role}/> 
                                             </ProtectedRoute>} />
         </Routes>

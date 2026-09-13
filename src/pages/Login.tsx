@@ -8,30 +8,28 @@ interface LoginProps {
   onLogin: (role: Role) => void;
 }
 
-// ─────────────────────────────────────────────────────────────────
-// TEMPORARY, DEMO-ONLY HYBRID LOGIN
+// CHANGED: this file previously ran a "hybrid" login — three hardcoded mock
+// email/password checks, where only the admin path also quietly made a real
+// backend call behind the scenes (see git history / FRONTEND_CHANGES_SINCE_MERGE.md
+// for that earlier version). That hack existed because only one real user
+// account (admin) existed in the database at the time. Now that convener
+// and committee_member accounts genuinely exist, this goes back to being a
+// single, real login() call for every role — no mock branches, no
+// hardcoded credentials.
 //
-// Only the ASR Import page is wired to the real backend right now —
-// everything else (Applicants, Decisions, Criteria, Dashboard,
-// ApplicantDetails) still runs on mock data and doesn't call the API
-// at all. So for tonight/tomorrow's demo, this keeps the familiar
-// three mock logins working exactly as before, EXCEPT for the admin
-// path: that one also quietly logs in against the real backend behind
-// the scenes, so a real JWT gets stored and ASR Import (which requires
-// a real token) keeps working.
-//
-// Convener and committee logins stay pure mock — no real backend call —
-// since nothing they currently see needs one yet.
-//
-// WHEN TO REMOVE THIS HACK: once more pages are wired to the real
-// backend (and real convener/committee accounts exist), this should
-// go back to being a single real login() call for all three roles,
-// the way it was earlier in this session — see git history /
-// FRONTEND_CHANGES_SINCE_MERGE.md for that version.
-// ─────────────────────────────────────────────────────────────────
+// REMOVED: mapBackendRole() is no longer needed. It used to translate the
+// backend's role strings ("convener"/"committee_member") into the frontend's
+// old, differently-spelled Role type ("convenor"/"committee"). Role now
+// matches the backend's strings exactly (see types.ts), so the backend's
+// TokenResponse.role can be used directly with no translation step.
 
 function Login({ onLogin }: LoginProps) {
-  const [email, setEmail] = useState("");
+  // CHANGED: "email" -> "username" throughout this component. The backend
+  // has always authenticated by username, not email (see
+  // user_service.authenticate_user's own docstring) — the old form only
+  // said "Email" because the three hardcoded mock credentials happened to
+  // look like email addresses. That was never a real backend requirement.
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -43,46 +41,15 @@ function Login({ onLogin }: LoginProps) {
     setIsSubmitting(true);
 
     try {
-      if (email =="admin@admit.com" && password == "admin123") {
-        // Admin path: also authenticate for real, so a genuine JWT is
-        // stored in localStorage and ASR Import's apiUpload() call
-        // won't 401. The mock credentials above are just the familiar
-        // demo trigger — the real credentials below are what actually
-        // goes to the backend.
-        //
-        // NOTE: these must match a real seeded admin account. If the
-        // seeded admin's username/password ever changes, update here too.
-        await login({ username: "admin", password: "ChangeMe123!" });
-
-        onLogin("admin");
-        navigate("/dashboard");
-        return;
-      }
-
-      if (email == "convenor@admit.com" && password == "convenor123") {
-        // Pure mock — no real backend call. Nothing this role currently
-        // sees is wired to the API yet.
-        onLogin("convenor");
-        navigate("/dashboard");
-        return;
-      }
-
-      if (email == "committee@admit.com" && password == "committee123") {
-        // Pure mock — same reasoning as convenor above.
-        onLogin("committee");
-        navigate("/dashboard");
-        return;
-      }
-
-      setError("Incorrect email or password");
+      // CHANGED: one real call for every role — no more per-role branches.
+      const result = await login({ username, password });
+      // CHANGED: result.role is used as-is. No mapping function needed now
+      // that Role's string values match what the backend actually returns.
+      onLogin(result.role as Role);
+      navigate("/dashboard");
     } catch (err) {
-      // This only fires if the admin path's real backend call fails —
-      // e.g. backend isn't running, or the seeded admin's real password
-      // was changed without updating it here.
       console.error(err);
-      setError(
-        "Admin login failed to reach the backend. Is the server running?"
-      );
+      setError("Incorrect username or password");
     } finally {
       setIsSubmitting(false);
     }
@@ -94,12 +61,12 @@ function Login({ onLogin }: LoginProps) {
         <h1>Admit</h1>
         <p>Postgraduate Admissions Management System</p>
 
-        <label>Email</label>
+        <label>Username</label>
         <input
-          type="email"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          placeholder="Enter your email"
+          type="text"
+          value={username}
+          onChange={(e) => setUsername(e.target.value)}
+          placeholder="Enter your username"
         />
 
         <label>Password</label>

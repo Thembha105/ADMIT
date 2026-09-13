@@ -228,7 +228,7 @@ function ASRImport({ role }: ASRImportProps) {
             onClick={handleImport}
             disabled={isUploading || loadingPrograms}
           >
-            {isUploading ? "Uploading..." : "Upload and Import"}
+            {isUploading ? "Uploading..." : "Upload"}
           </button>
         </div>
 

@@ -27,7 +27,7 @@ function Sidebar({ role, active }: SidebarProps) {
                 Applicants
             </NavLink>
 
-            {/* Criteria - all roles can view (convenor can edit) */}
+            {/* Criteria - all roles can view (convener can edit) */}
             <NavLink to="/criteria" className={linkClass("criteria")}>
                 Criteria
             </NavLink>
@@ -39,8 +39,9 @@ function Sidebar({ role, active }: SidebarProps) {
                 </NavLink>
             )}
 
-            {/* Decisions - admin, convenor, committee */}
-            {(role === "admin" || role === "convenor" || role === "committee") && (
+            {/* CHANGED: "convenor" -> "convener", "committee" -> "committee_member" */}
+            {/* Decisions - admin, convener, committee_member */}
+            {(role === "admin" || role === "convener" || role === "committee_member") && (
                 <NavLink to="/decisions" className={linkClass("decisions")}>
                     Decisions
                 </NavLink>

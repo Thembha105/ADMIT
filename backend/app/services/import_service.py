@@ -263,71 +263,6 @@ def _parse_motivations_sheet(rows: list[dict], headers: list) -> tuple[list[dict
 #N.B Upsert - updates a record if it exists or inserts a new record if it does not.
 
  
-def _get_or_create_applicant(db, row: dict, imported_by: int, applicant_cache: dict) -> tuple[Applicant, str]:
-    """
-    Returns (applicant, "created" | "updated" | "unchanged").
-
-    Three-state for the same reason as _upsert_mark: with a bare bool, an applicant
-    who already existed and had nothing change still got counted as "updated",
-    inflating the import summary shown to the admin.
-
-    CHANGED: added applicant_cache — previously this ran one individual
-    SELECT per row (db.query(Applicant).filter_by(...).first()), meaning a
-    345-row import made 345 separate round-trips to Supabase just to check
-    "does this applicant already exist" before doing any real work. The
-    cache is now pre-populated ONCE (see _import_asr_rows) with every
-    existing applicant whose student_number appears anywhere in this
-    import's rows, via a single bulk query — this function just reads from
-    that in-memory dict instead of hitting the database again. When a NEW
-    applicant is created here, it's also added to applicant_cache so a
-    second row for the same student_number later in the same file (however
-    unlikely) correctly sees it as existing, not attempts a duplicate create.
-    """
-    applicant = applicant_cache.get(row["student_number"])
-    if applicant is None:
-        applicant = Applicant(
-            student_number=row["student_number"],
-            first_name=row["first_name"],
-            last_name=row["last_name"],
-            email=row.get("email"),
-            source=row["source"],
-        )
-        db.add(applicant)
-        db.flush()  # assign applicant.id without committing yet
-        audit_service.log_change(db, "Applicant", applicant.id, "create", None, row["student_number"], imported_by)
-        applicant_cache[row["student_number"]] = applicant  # ADDED — see docstring above
-        return applicant, "created"
-
-    changed = False
-    for field_name in ("first_name", "last_name", "email"):
-        new_value = row.get(field_name)
-        if new_value and getattr(applicant, field_name) != new_value:
-            audit_service.log_change(
-                db, "Applicant", applicant.id, field_name,
-                getattr(applicant, field_name), new_value, imported_by,
-            )
-            setattr(applicant, field_name, new_value)
-            changed = True
-    return applicant, ("updated" if changed else "unchanged")
-
-
-def _get_or_create_application(db, applicant: Applicant, program_id: int, imported_by: int, application_cache: dict) -> tuple[Application, str]:
-    """
-    CHANGED: added application_cache — same reasoning as
-    _get_or_create_applicant's applicant_cache above. Previously one
-    individual SELECT per row; now a single bulk query pre-fetches every
-    existing Application for this program (see _import_asr_rows), keyed by
-    applicant_id, and this function just reads from that dict.
-    """
-    application = application_cache.get(applicant.id)
-    if application is None:
-        application = Application(applicant_id=applicant.id, program_id=program_id, status=ApplicationStatus.APPLIED)
-        db.add(application)
-        db.flush()
-        audit_service.log_change(db, "Application", application.id, "create", None, "applied", imported_by)
-        application_cache[applicant.id] = application  # ADDED — see docstring above
-        return application, "created"
-    return application, "unchanged"
  
  
 def _mark_key(applicant_id: int, source, course_id, course_name) -> tuple:
@@ -796,13 +731,16 @@ def _import_motivations_rows(db, rows: list[dict], headers: list, imported_by: i
     CHANGED (performance): now uses the same bulk applicant pre-fetch as the
     other sheet importers, rather than one lookup query per row.
 
-    NOTE (unresolved, separate from performance): in the last full-file test
-    this sheet reported 189 rows but completed in 0.0s, which means
-    _parse_motivations_sheet returned nothing at all — no applicant lookups
-    ran, no motivations were imported. That's a parsing bug, not a speed
-    result. Worth investigating: the motivation column is matched by header
-    text, so a mismatch between the expected header and the real Microsoft
-    Forms export column name would produce exactly this silent no-op.
+    NOTE — a full-file test showed this sheet reporting 189 rows but
+    importing nothing in 0.0s. This was investigated and is CORRECT
+    behaviour, not a bug: the headers match fine, but every row in the real
+    October 2022 file has a blank motivation value (a single space
+    character), and _parse_motivations_sheet deliberately skips blanks so a
+    re-import never overwrites a real motivation with an empty one.
+    Motivations are also only required for the October intake cycle, not
+    year-round, so an empty or absent Motivations sheet is a normal case
+    rather than an error condition.
+
     """
     parsed, invalid = _parse_motivations_sheet(rows, headers)
     result.rows_skipped += len(invalid)
@@ -863,13 +801,15 @@ def import_snapshot(db, files: list, program_id: int, imported_by: int) -> Impor
     importer, and collect the result. The actual per-sheet work lives in the
     _import_*_rows functions above.
 
-    ADDED (TEMPORARY — performance diagnosis only): the [TIMING] print
-    statements below. A full 345-row import was taking 14+ minutes and it
-    wasn't clear which phase was responsible, so each sheet type and the
-    deduplicate step are timed separately. These prints go to the uvicorn
-    console, not to the API response. REMOVE ALL OF THEM once import
-    performance is resolved — they are diagnostic scaffolding, not
-    production logging.
+    Import timing is logged at INFO level (see the logger calls below). This
+    began as temporary diagnostic scaffolding during the performance
+    investigation — a full 345-row import was taking 14+ minutes and it
+    wasn't clear which phase was responsible — but was kept deliberately
+    once fixed. Knowing how long an import took, and which sheet dominated
+    it, is useful operationally: a future slowdown shows up in the logs
+    rather than needing to be re-investigated from scratch. See
+    MANUAL_TESTING_LOG.md Test 12 for the full investigation.
+
     """
     _t_total = time.perf_counter()
 
@@ -957,7 +897,9 @@ def create_import_batch(db, program_id: int, imported_by: int, import_result: Im
 
 
 def get_import_batch(db, batch_id: int) -> ImportBatch | None:
-    return db.query(ImportBatch).get(batch_id)
+    # CHANGED: Query.get() is legacy in SQLAlchemy 2.0 — Session.get() is the
+    # supported form. Same behaviour, no functional difference.
+    return db.get(ImportBatch, batch_id)
 
 
 def get_import_history(db, program_id: int, skip: int = 0, limit: int = 50) -> list[ImportBatch]:

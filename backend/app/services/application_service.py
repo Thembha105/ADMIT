@@ -15,7 +15,7 @@ from app.services import audit_service
  
  
 def get_application(db, application_id: int) -> Application | None:
-    return db.query(Application).get(application_id)
+    return db.get(Application, application_id)
  
  
 def list_applications(db, program_id: int | None = None, status: ApplicationStatus | None = None) -> list[Application]:

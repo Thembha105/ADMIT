@@ -56,8 +56,7 @@ def create_applicant(
  
  
 def get_applicant(db, applicant_id: int) -> Applicant | None:
-    return db.query(Applicant).get(applicant_id)
- 
+   return db.get(Application, application_id)
  
 def search_applicants(
     db,

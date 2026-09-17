@@ -18,7 +18,7 @@ from app.services import audit_service
  
  
 def get_program(db, program_id: int) -> Program | None:
-    return db.query(Program).get(program_id)
+   return db.get(Program, program_id)
  
  
 def list_programs(db, active_only: bool = False) -> list[Program]:

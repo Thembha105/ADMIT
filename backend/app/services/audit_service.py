@@ -190,7 +190,7 @@ def get_record_history(db, table_name: str, record_id: int) -> list[dict]:
 
 def get_user_activity_summary(db, user_id: int, start_date: datetime | None = None, end_date: datetime | None = None) -> dict:
     """ADDED — backs GET /api/audit/user/{user_id}/activity."""
-    user = db.query(User).get(user_id)
+    return db.get(Application, application_id)
 
     q = db.query(AuditLog).filter(AuditLog.user_id == user_id)
     if start_date is not None:

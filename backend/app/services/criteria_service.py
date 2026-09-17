@@ -19,13 +19,32 @@ audit_service.log_change() signature used throughout:
  
 from app.models import Criteria
 from app.services import audit_service
+from app.models import Criteria, ApplicantPathway
  
  
-def get_criteria(db, program_id: int) -> Criteria | None:
-    """Fetch the (single) criteria row for a program, or None if not yet set."""
-    return db.query(Criteria).filter_by(program_id=program_id).first()
- 
- 
+def get_criteria(db, program_id: int, source: ApplicantPathway) -> Criteria | None:
+    """
+    Fetch the criteria row for one pathway of a programme.
+
+    CHANGED: now takes a pathway. Criteria used to be one row per programme;
+    it is now one row per (programme, pathway), since CSC05 (internal) and
+    CSC06 (external/IT) applicants are held to different standards — see the
+    criteria-per-pathway migration and the client brief.
+    """
+    return db.query(Criteria).filter_by(program_id=program_id, source=source).first()
+
+
+def get_all_criteria(db, program_id: int) -> list[Criteria]:
+    """
+    ADDED: every criteria row for a programme — one per pathway.
+
+    This is what the Criteria page needs: it renders a CSC05 section and a
+    CSC06 section together, so fetching them one at a time would mean two
+    requests for one screen.
+    """
+    return db.query(Criteria).filter_by(program_id=program_id).order_by(Criteria.source).all()
+
+
 def validate_criteria(threshold_accept: float, threshold_reject: float) -> None:
     """
     Raises ValueError if the thresholds don't make sense together.
@@ -38,30 +57,36 @@ def validate_criteria(threshold_accept: float, threshold_reject: float) -> None:
             f"threshold_accept ({threshold_accept}) — otherwise nothing falls "
             f"into the 'borderline, needs committee review' range."
         )
- 
- 
+
+
 def create_criteria(
     db,
     program_id: int,
+    source: ApplicantPathway,
     threshold_accept: float,
     threshold_reject: float,
     weighting_rules: dict | None,
     created_by: int,
 ) -> Criteria:
     """
-    Creates the criteria row for a program. Raises ValueError (not a raw DB
-    constraint error) if criteria already exists for this program — the
-    unique constraint on Criteria.program_id would catch it anyway, but
-    checking here first gives a clean, catchable error instead of an
-    IntegrityError leaking up to the router.
+    Creates the criteria row for one pathway of a programme.
+
+    CHANGED: takes a pathway, and the duplicate check is now per-pathway —
+    a programme legitimately has two criteria rows, so "criteria already
+    exists for this programme" is no longer an error; "criteria already
+    exists for this programme AND pathway" is.
     """
     validate_criteria(threshold_accept, threshold_reject)
- 
-    if get_criteria(db, program_id) is not None:
-        raise ValueError(f"Criteria already exists for program {program_id} — use update_criteria instead.")
- 
+
+    if get_criteria(db, program_id, source) is not None:
+        raise ValueError(
+            f"Criteria already exists for program {program_id}, pathway "
+            f"{source.value} — use update_criteria instead."
+        )
+
     criteria = Criteria(
         program_id=program_id,
+        source=source,
         threshold_accept=threshold_accept,
         threshold_reject=threshold_reject,
         weighting_rules=weighting_rules,
@@ -69,41 +94,49 @@ def create_criteria(
     )
     db.add(criteria)
     db.flush()  # get criteria.id without committing — router commits
- 
+
     for field_name, value in {
         "threshold_accept": threshold_accept,
         "threshold_reject": threshold_reject,
         "weighting_rules": weighting_rules,
     }.items():
         audit_service.log_change(db, "Criteria", criteria.id, field_name, None, value, created_by)
- 
+
     return criteria
- 
- 
+
+
 def update_criteria(
     db,
     program_id: int,
+    source: ApplicantPathway,
     threshold_accept: float | None = None,
     threshold_reject: float | None = None,
     weighting_rules: dict | None = None,
     updated_by: int = None,
 ) -> Criteria:
     """
-    Partial update — only fields actually passed get changed. Each changed
-    field is logged individually (not "criteria was updated" as one vague
-    entry), so the audit trail shows exactly what a convener changed.
+    Partial update of one pathway's criteria — only fields actually passed
+    get changed. Each changed field is logged individually (not "criteria was
+    updated" as one vague entry), so the audit trail shows exactly what a
+    convener changed.
+
+    CHANGED: scoped to a pathway, so updating CSC06 thresholds leaves CSC05
+    untouched.
     """
-    criteria = get_criteria(db, program_id)
+    criteria = get_criteria(db, program_id, source)
     if criteria is None:
-        raise ValueError(f"No criteria exists yet for program {program_id} — use create_criteria instead.")
- 
-    # Validate using whichever values will be in effect after this update —
+        raise ValueError(
+            f"No criteria exists yet for program {program_id}, pathway "
+            f"{source.value} — use create_criteria instead."
+        )
+
+    # Validate using whichever values will be in effect AFTER this update —
     # not just the ones being changed, since a partial update to only one
     # threshold could still create an invalid accept/reject pair.
     new_accept = threshold_accept if threshold_accept is not None else criteria.threshold_accept
     new_reject = threshold_reject if threshold_reject is not None else criteria.threshold_reject
     validate_criteria(new_accept, new_reject)
- 
+
     updates = {
         "threshold_accept": threshold_accept,
         "threshold_reject": threshold_reject,
@@ -112,38 +145,65 @@ def update_criteria(
     for field_name, new_value in updates.items():
         if new_value is not None and getattr(criteria, field_name) != new_value:
             audit_service.log_change(
-                db, "Criteria", criteria.id, field_name, getattr(criteria, field_name), new_value, updated_by,
+                db, "Criteria", criteria.id, field_name,
+                getattr(criteria, field_name), new_value, updated_by,
             )
             setattr(criteria, field_name, new_value)
 
     return criteria
 
-
-def recalculate_all_decisions(db, program_id: int, triggered_by: int | None = None) -> list:
+def recalculate_all_decisions(db, program_id: int, source: ApplicantPathway,
+                              triggered_by: int | None = None) -> list:
     """
-    Re-runs classification for every application in this program against the
-    (just-updated) criteria, and records a new AdmissionDecision wherever the
-    classification changed. Called by the criteria router right after
-    update_criteria() — changing a threshold can silently invalidate every
-    prior "accepted"/"rejected" call, so this makes that re-evaluation
-    automatic rather than relying on someone remembering to re-run it by hand.
+    Re-runs classification for every application in this programme belonging
+    to the given pathway, against the (just-updated) criteria, and records a
+    new AdmissionDecision wherever the classification changed.
+
+    Called by the criteria router right after update_criteria() — changing a
+    threshold can silently invalidate every prior accept/reject call, so this
+    makes re-evaluation automatic rather than relying on someone remembering
+    to re-run it by hand.
 
     Only ADDS a decision when the classification differs from the current
-    latest one — an application whose average was never close to the old
-    threshold and isn't close to the new one either gets no new decision
-    row, keeping the AdmissionDecision history meaningful rather than one
-    new entry per application on every threshold tweak.
+    latest one, keeping the AdmissionDecision history meaningful rather than
+    one new entry per application on every threshold tweak.
+
+    CHANGED: now scoped to a pathway. Criteria are per-pathway, so changing
+    the CSC06 thresholds must not re-evaluate CSC05 applicants — their
+    criteria didn't change, and re-classifying them against thresholds that
+    don't apply to them would be wrong.
+
+    Applicant pathways are fetched in ONE bulk query up front rather than
+    per applicant. See MANUAL_TESTING_LOG.md Test 12: at ~200ms latency, a
+    per-applicant lookup here would add a query for every person in the
+    programme, on an operation a convener triggers by editing one number.
 
     Local imports (not at module top) because ranking_service and
     decision_service both import criteria_service already — importing them
-    back at module load time would be a circular import. Deferring the
-    import to call time breaks the cycle since by then all modules have
-    finished loading.
+    back at module load time would be a circular import. Deferring to call
+    time breaks the cycle since by then all modules have finished loading.
     """
     from app.services import application_service, decision_service, ranking_service
-    from app.models import DecisionStatus
+    from app.models import DecisionStatus, Applicant
 
     applications = application_service.list_applications(db, program_id=program_id)
+    if not applications:
+        return []
+
+    # ADDED: one bulk query mapping applicant_id -> pathway, so the loop can
+    # filter to this pathway without querying per applicant.
+    applicant_ids = [a.applicant_id for a in applications]
+    pathway_rows = (
+        db.query(Applicant.id, Applicant.source)
+        .filter(Applicant.id.in_(applicant_ids))
+        .all()
+    )
+    pathway_by_applicant = {applicant_id: pathway for applicant_id, pathway in pathway_rows}
+
+    criteria = get_criteria(db, program_id, source)
+    if criteria is None:
+        return []  # nothing to recalculate against
+
     updated = []
 
     classification_to_status = {
@@ -153,7 +213,14 @@ def recalculate_all_decisions(db, program_id: int, triggered_by: int | None = No
     }
 
     for application in applications:
-        classification = ranking_service.classify_applicant(db, application.applicant_id, program_id)
+        # ADDED: skip applicants on the other pathway — their criteria are
+        # unchanged, so re-classifying them here would be incorrect.
+        if pathway_by_applicant.get(application.applicant_id) != source:
+            continue
+
+        classification = ranking_service.classify_applicant(
+            db, application.applicant_id, program_id, criteria=criteria,
+        )
         new_status = classification_to_status.get(classification)
         if new_status is None:
             continue  # no_criteria / no_verified_marks — nothing to record yet
@@ -172,21 +239,47 @@ def recalculate_all_decisions(db, program_id: int, triggered_by: int | None = No
     return updated
 
 
-def get_ranking_preview(db, program_id: int) -> dict:
+def get_ranking_preview(db, program_id: int, source: ApplicantPathway) -> dict:
     """
     Shows a convener what different thresholds WOULD do, before committing to
     one — backs the "ranking preview" panel on the Criteria page. Sweeps a
     fixed set of candidate thresholds rather than every possible value; a
     convener picking a threshold cares about a handful of round numbers
     (70, 72, 75...), not a continuous curve.
+
+    CHANGED: scoped to a pathway. Since CSC05 and CSC06 have separate
+    thresholds, a combined preview would be meaningless — it would show
+    counts across a cohort that will be judged by two different rules.
+
+    Also now applies the pathway's course-inclusion rule when computing
+    averages, so the preview reflects the same numbers real ranking will use.
+    A preview computed from a different set of marks than the actual decisions
+    would actively mislead the convener it exists to inform.
     """
     from app.services import application_service, mark_service
+    from app.models import Applicant
 
     applications = application_service.list_applications(db, program_id=program_id)
-    applicant_ids = [a.applicant_id for a in applications]
+    if not applications:
+        return {"average_min": None, "average_max": None, "applicants_total": 0, "thresholds": []}
+
+    # ADDED: bulk pathway lookup, then filter to this pathway only.
+    all_applicant_ids = [a.applicant_id for a in applications]
+    pathway_rows = (
+        db.query(Applicant.id)
+        .filter(Applicant.id.in_(all_applicant_ids), Applicant.source == source)
+        .all()
+    )
+    applicant_ids = [row[0] for row in pathway_rows]
+
+    criteria = get_criteria(db, program_id, source)
+    included_courses = mark_service.get_included_courses(criteria.weighting_rules) if criteria else None
 
     averages = [
-        avg for avg in (mark_service.calculate_average(db, aid) for aid in applicant_ids)
+        avg for avg in (
+            mark_service.calculate_average(db, aid, included_courses=included_courses)
+            for aid in applicant_ids
+        )
         if avg is not None
     ]
 
@@ -201,7 +294,7 @@ def get_ranking_preview(db, program_id: int) -> dict:
 
     threshold_rows = []
     for accept_t in candidate_thresholds:
-        reject_t = accept_t - 15  # mirrors the typical accept/reject gap conveners use; adjustable per-program via Criteria itself
+        reject_t = accept_t - 15  # mirrors the typical accept/reject gap conveners use; adjustable per-pathway via Criteria itself
         accept_count = sum(1 for a in averages if a >= accept_t)
         reject_count = sum(1 for a in averages if a <= reject_t)
         borderline_count = len(averages) - accept_count - reject_count

@@ -24,66 +24,132 @@ an unconfirmed policy — deferred on purpose, not an oversight.
 from app.services import mark_service, criteria_service
  
  
-def classify_applicant(db, applicant_id: int, program_id: int, precomputed_average: float | None = "unset") -> str:
+def classify_applicant(db, applicant_id: int, program_id: int,
+                       precomputed_average: float | None = "unset",
+                       criteria=None) -> str:
     """
     Returns "accept", "reject", or "borderline" for one applicant against
-    their program's criteria. "borderline" is the committee-review zone —
+    their pathway's criteria. "borderline" is the committee-review zone —
     between threshold_reject and threshold_accept (see criteria_service's
     validate_criteria, which is what guarantees this range isn't empty).
 
-    precomputed_average lets a caller that already fetched the average (e.g.
-    rank_applicants, below) pass it straight in instead of triggering a
-    second identical query — the average is only computed here when the
-    caller hasn't already done so. The "unset" sentinel (rather than
-    defaulting to None) is what makes that distinction possible: None is a
-    legitimate "this applicant has no verified marks" result, so it can't
-    also mean "not provided."
+    CHANGED: criteria is now passed IN rather than looked up here.
 
-    Returns "no_criteria" if the program has no Criteria set yet, and
+    Criteria are per-(programme, pathway), so finding the right row requires
+    knowing the applicant's pathway — which this function doesn't have, since
+    it never loads the Applicant. Fetching the applicant AND their criteria
+    here would mean two extra queries per person, i.e. ~550 extra round-trips
+    when ranking a full cohort (see MANUAL_TESTING_LOG.md Test 12 for why
+    that matters at ~200ms latency).
+
+    So callers, which already hold or can bulk-fetch both, pass the criteria
+    down. When criteria is None the applicant's pathway is looked up and the
+    matching row fetched — correct but query-heavy, so acceptable only for
+    one-off single-applicant calls, never inside a loop.
+
+    precomputed_average lets a caller that already fetched the average (e.g.
+    rank_applicants) pass it straight in instead of triggering a second
+    identical query. The "unset" sentinel (rather than defaulting to None) is
+    what makes that distinction possible: None is a legitimate "this applicant
+    has no verified marks" result, so it can't also mean "not provided."
+
+    Returns "no_criteria" if the pathway has no Criteria set yet, and
     "no_verified_marks" if the applicant has no verified marks to rank on —
     both are distinct from "reject", since neither means the applicant was
     actually evaluated and found wanting.
     """
-    criteria = criteria_service.get_criteria(db, program_id)
+    from app.models import Applicant
+
+    if criteria is None:
+        # Single-applicant fallback — see docstring. Two queries, so never
+        # call this branch from inside a loop.
+        applicant = db.get(Applicant, applicant_id)
+        if applicant is None:
+            return "no_criteria"
+        criteria = criteria_service.get_criteria(db, program_id, applicant.source)
+
     if criteria is None:
         return "no_criteria"
 
     average = precomputed_average
     if average == "unset":
-        average = mark_service.calculate_average(db, applicant_id)
+        # CHANGED: respects the pathway's course-inclusion rule. criteria is
+        # already in hand here, so this costs no extra query.
+        average = mark_service.calculate_average(
+            db, applicant_id,
+            included_courses=mark_service.get_included_courses(criteria.weighting_rules),
+        )
     if average is None:
         return "no_verified_marks"
- 
+
     if average >= criteria.threshold_accept:
         return "accept"
     if average <= criteria.threshold_reject:
         return "reject"
     return "borderline"
- 
- 
+
+
 def rank_applicants(db, program_id: int, applicant_ids: list[int]) -> list[dict]:
     """
-    Ranks a given set of applicants (typically: everyone with an Application
-    to this program) by verified-mark average, descending. Each entry also
-    carries its classification, so the Decisions page can show the full
-    ranked list with accept/reject/borderline already labeled, rather than
-    the frontend re-deriving it.
- 
+    Ranks a given set of applicants by verified-mark average, descending.
+    Each entry also carries its classification, so the Decisions page can show
+    the full ranked list with accept/reject/borderline already labeled, rather
+    than the frontend re-deriving it.
+
     applicant_ids is passed in rather than queried here, since "which
-    applicants belong to this program" is application_service's concern
-    (via Application.program_id), not ranking_engine's — keeps this function
-    from needing to know about Application at all.
+    applicants belong to this programme" is application_service's concern (via
+    Application.program_id), not ranking's — keeps this function from needing
+    to know about Application at all.
+
+    CHANGED: applicants can now be on different pathways with different
+    criteria, so this fetches BOTH criteria rows and every applicant's pathway
+    in two bulk queries up front, then hands the right criteria to each
+    applicant. Doing it per applicant would be two extra queries per person.
+
+    Note the ranking mixes pathways in one ordered list — each applicant is
+    CLASSIFIED against their own pathway's thresholds, but the list is ordered
+    by raw average across everyone. That matches how a combined ranked view is
+    actually read: one list, with each person's accept/reject status already
+    correct for their own rules.
     """
+    from app.models import Applicant
+
+    if not applicant_ids:
+        return []
+
+    # Bulk query 1 — every applicant's pathway.
+    pathway_rows = (
+        db.query(Applicant.id, Applicant.source)
+        .filter(Applicant.id.in_(applicant_ids))
+        .all()
+    )
+    pathway_by_applicant = {applicant_id: pathway for applicant_id, pathway in pathway_rows}
+
+    # Bulk query 2 — every criteria row for this programme, keyed by pathway.
+    all_criteria = criteria_service.get_all_criteria(db, program_id)
+    criteria_by_pathway = {c.source: c for c in all_criteria}
+
     ranked = []
     for applicant_id in applicant_ids:
-        average = mark_service.calculate_average(db, applicant_id)
-        classification = classify_applicant(db, applicant_id, program_id, precomputed_average=average)
+        pathway = pathway_by_applicant.get(applicant_id)
+        criteria = criteria_by_pathway.get(pathway)
+
+        included_courses = (
+            mark_service.get_included_courses(criteria.weighting_rules) if criteria else None
+        )
+        average = mark_service.calculate_average(
+            db, applicant_id, included_courses=included_courses,
+        )
+        classification = classify_applicant(
+            db, applicant_id, program_id,
+            precomputed_average=average, criteria=criteria,
+        )
         ranked.append({
             "applicant_id": applicant_id,
             "average": average,
             "classification": classification,
         })
- 
+
     # None averages (no verified marks yet) sort last, not first/crash —
     # treating "not yet rankable" as the lowest priority, not highest.
     ranked.sort(key=lambda r: (r["average"] is None, -(r["average"] or 0)))

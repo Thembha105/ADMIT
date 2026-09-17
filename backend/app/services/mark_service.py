@@ -62,7 +62,7 @@ def verify_mark(db, mark_id: int, new_status: MarkStatus, verified_by: int) -> M
     This is the ONLY function that should ever change verified/status —
     add_mark() always starts a mark unverified, on purpose (see above).
     """
-    mark = db.query(Mark).get(mark_id)
+    mark = db.get(Mark, mark_id)
     if mark is None:
         raise ValueError(f"No mark found with id {mark_id}")
  
@@ -83,24 +83,78 @@ def get_verified_marks(db, applicant_id: int) -> list[Mark]:
     return db.query(Mark).filter_by(applicant_id=applicant_id, status=MarkStatus.VERIFIED).all()
  
  
-def calculate_average(db, applicant_id: int) -> float | None:
+def _mark_matches_included_courses(mark, included_courses: set[str]) -> bool:
     """
-    Simple unweighted average of this applicant's verified marks.
-    Returns None if there are no verified marks yet (not 0 — an applicant
-    with zero verified marks isn't the same as one who scored zero).
- 
-    Note: Criteria.weighting_rules exists for a WEIGHTED average, but its
-    shape isn't defined yet (see schemas/criteria.py — kept as a loose dict
-    until ranking_engine specifies what it actually needs). This function
-    deliberately does the simple unweighted version for now; ranking_engine
-    is the natural place to apply weighting_rules on top of this, once that's
-    decided, rather than baking a guessed-at weighting scheme in here.
+    ADDED: does this mark belong to one of the courses that count?
+
+    Matches on course_id OR course_name because the two mark sources
+    populate different fields — UCT marks carry course_id ("CSC2001F") and
+    leave course_name null, while external marks carry course_name and leave
+    course_id null (see the Mark docstring in models.py, and _mark_key in
+    import_service which keys on the same either/or basis).
+
+    Matching on course_id alone would silently exclude EVERY external mark,
+    giving all CSC06 applicants an average of None.
+    """
+    return mark.course_id in included_courses or mark.course_name in included_courses
+
+
+def get_included_courses(weighting_rules) -> set[str] | None:
+    """
+    ADDED: pulls the course-inclusion list out of Criteria.weighting_rules.
+
+    The client brief specifies that admissions criteria include "which
+    courses count toward an average". Per the team decision, courses are
+    either included or not — there is NO per-course weighting, so included
+    courses all count equally. That makes weighting_rules a simple list:
+
+        {"included_courses": ["CSC2001F", "CSC2002S", "CSC3002F", "CSC3003S"]}
+
+    Returns None when no rule is configured (field null, key absent, or the
+    list empty), which callers treat as "count every verified mark" — the
+    previous behaviour. This keeps existing programmes working unchanged
+    until a convener actually sets a course list.
+    """
+    if not weighting_rules:
+        return None
+    courses = weighting_rules.get("included_courses")
+    if not courses:
+        return None
+    return set(courses)
+
+
+def calculate_average(db, applicant_id: int, included_courses: set[str] | None = None) -> float | None:
+    """
+    Average of this applicant's verified marks, adjusted for institution
+    equivalency.
+
+    Returns None if there are no verified marks (not 0 — an applicant with
+    zero verified marks isn't the same as one who scored zero).
+
+    CHANGED: added included_courses. Previously this averaged EVERY verified
+    mark, which meant the client's "which courses count toward an average"
+    requirement was unimplemented — Criteria.weighting_rules was stored and
+    audit-logged but never read by anything.
+
+    included_courses is passed IN rather than looked up here, deliberately:
+    this function has no program_id, and giving it one so it could fetch
+    criteria itself would mean one criteria query per applicant — 275 extra
+    round-trips when ranking a full cohort (see MANUAL_TESTING_LOG Test 12
+    for why that matters at ~200ms latency). Callers already hold the
+    criteria, so they pass the list down. Use get_included_courses() above
+    to extract it from a Criteria row.
+
+    Passing None means "count everything", which is both the old behaviour
+    and the correct behaviour for a programme with no course list set.
     """
     verified = get_verified_marks(db, applicant_id)
+
+    if included_courses is not None:
+        verified = [m for m in verified if _mark_matches_included_courses(m, included_courses)]
+
     if not verified:
         return None
     return sum(m.mark * m.equivalency_adjustment for m in verified) / len(verified)
-
 
 def get_applicant_marks(db, applicant_id: int) -> list[Mark]:
     """

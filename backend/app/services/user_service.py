@@ -127,7 +127,7 @@ def create_user(db, email: str, username: str, password: str, full_name: str, ro
 
 
 def get_user(db, user_id: int) -> User | None:
-    return db.query(User).get(user_id)
+    return db.get(User, user_id)
 
 
 def list_users(db, role: UserRole | None = None, active_only: bool = False) -> list[User]:
@@ -170,7 +170,7 @@ def check_permission(db, user_id: int, action: str) -> bool:
     this function only answers the yes/no question, it doesn't raise itself,
     so it stays reusable outside a request context (e.g. in tests).
     """
-    user = db.query(User).get(user_id)
+    user = db.get(User, user_id)
     if user is None or not user.is_active:
         return False
     return action in PERMISSIONS.get(user.role, set())

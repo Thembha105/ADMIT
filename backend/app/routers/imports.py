@@ -14,6 +14,8 @@ Flow:
 Requires: import_service with import_snapshot() and related functions.
 """
 
+import logging
+
 from fastapi import APIRouter, Depends, File, UploadFile, HTTPException, status
 from sqlalchemy.orm import Session
 
@@ -22,6 +24,11 @@ from app.dependencies import get_current_user, require_permission
 from app.models import UserRole
 from app.services import import_service, audit_service
 from app.schemas.import_Batch import ImportBatchResponse
+
+# ADDED: module-level logger. Unexpected exceptions are now logged here with
+# a full traceback rather than being returned to the client as raw text —
+# see the except blocks below for why.
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/imports", tags=["imports"])
 
@@ -39,27 +46,7 @@ def list_import_history(
 ):
     """
     Fetch import history for a program (past import runs).
-    
-    Returns:
-    [
-      {
-        "id": 1,
-        "program_id": 1,
-        "imported_by_id": 5,
-        "filenames": ["ASR_October_2025.xlsx", "UCT_Marks_Oct.csv"],
-        "sheets_detected": ["ASR (asr)", "UCT_Marks (uct_marks)"],
-        "applicants_created": 42,
-        "applicants_updated": 18,
-        "applications_created": 50,
-        "marks_created": 180,
-        "marks_updated": 45,
-        "rows_skipped": 3,
-        "flagged_count": 2,
-        "imported_at": "2025-10-15T14:30:00Z"
-      },
-      ...
-    ]
-    
+
     Useful for:
     - Tracking data freshness (when was the last import)
     - Audit trail (who imported what files)
@@ -73,8 +60,13 @@ def list_import_history(
             limit=limit,
         )
         return history
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Query failed: {str(e)}")
+    except Exception:
+        # CHANGED: no longer returns str(e) to the client — see import_batch below.
+        logger.exception("Import history query failed for program_id=%s", program_id)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not load import history. Please try again.",
+        )
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -90,55 +82,30 @@ def import_batch(
 ):
     """
     Upload and process batch files (ASR, marks, etc.) for a program.
-    
-    Requires: Admin role.
-    
+
+    Requires: "import_data" permission (admin).
+
     Expected files:
     1. ASR_<date>.xlsx — Core applicant data (ASR sheet)
-    2. UCT_Marks_<date>.xlsx or .csv — UCT course marks (optional)
-    3. Other sheets as needed
-    
+    2. UCT_Marks_<date>.xlsx — UCT course marks (optional)
+    3. A bundled HonoursApplicationProcessing workbook containing several
+       of the above as separate sheets
+
     Flow (handled by import_service):
-    1. Detect sheet types (ASR, UCT_Marks, etc)
+    1. Detect sheet types (ASR, UCTMarks, ITApplicationProcessing, Motivations)
     2. Parse each sheet
-    3. Apply business logic:
-       a. Deduplication (flag if student applied twice)
-       b. Validation (check required fields)
-       c. Mapping (student_number → Applicant, marks → Mark)
-    4. Create/update records atomically
+    3. Apply business logic (deduplication, validation, mapping)
+    4. Create/update records
     5. Return summary (ImportBatchResponse)
-    
-    Returns:
-    {
-      "id": 5,
-      "program_id": 1,
-      "imported_by_id": 5,
-      "filenames": ["ASR_Oct_2025.xlsx", "UCT_Marks_Oct.csv"],
-      "sheets_detected": ["ASR (asr)", "UCTMarks (uct_marks)"],
-      "unrecognized_sheets": [],
-      "applicants_created": 42,
-      "applicants_updated": 18,
-      "applications_created": 50,
-      "marks_created": 180,
-      "marks_updated": 45,
-      "rows_skipped": 3,
-      "flagged_count": 2,
-      "imported_at": "2025-10-15T14:30:00Z"
-    }
-    
+
     Side effects:
     - Creates/updates records in Applicant, Application, Mark tables
-    - Logs all changes to AuditLog (one entry per field changed)
-    - Creates ImportBatch record (for history/audit)
-    - Triggers criteria_engine to recalculate decisions (if configured)
-    
-    Error handling:
-    - If parse fails: returns HTTP 400 with details
-    - If validation fails: returns HTTP 400 with problematic rows
-    - If DB commit fails: rolls back and returns HTTP 500
-    
-    Note: Some rows may succeed while others fail. Check `rows_skipped`
-    and `flagged_count` to identify issues.
+    - Logs all changes to AuditLog
+    - Creates an ImportBatch record (for history/audit)
+
+    Note: some rows may succeed while others fail. Check `rows_skipped` and
+    `flagged_count` to identify issues — an individual bad row is skipped and
+    reported rather than failing the whole batch.
     """
     if not files:
         raise HTTPException(status_code=400, detail="No files provided")
@@ -182,12 +149,32 @@ def import_batch(
 
         db.commit()
         return batch
+
     except ValueError as e:
         db.rollback()
+        # ValueError messages originate in our own service code and are
+        # written to be read by a user (e.g. "Criteria already exists for
+        # program 1"), so they are safe to surface directly.
         raise HTTPException(status_code=400, detail=f"Parse error: {str(e)}")
-    except Exception as e:
+
+    except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Import failed: {str(e)}")
+        # CHANGED: previously returned f"Import failed: {str(e)}" — the raw
+        # Python exception text. That leaked internal implementation detail
+        # straight to the browser: during development a NameError surfaced to
+        # the user as "Import failed: name '_resolve_applicant' is not
+        # defined", which is meaningless to an admin and exposes internal
+        # structure to anyone else.
+        #
+        # The real exception (with full traceback, via logger.exception) is
+        # recorded server-side, so developers lose no diagnostic detail —
+        # while the user gets a message they can actually act on.
+        logger.exception("Import failed for program_id=%s", program_id)
+        raise HTTPException(
+            status_code=500,
+            detail="Import failed due to an unexpected error. Please check the "
+                   "file format and try again, or contact an administrator.",
+        )
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -202,16 +189,9 @@ def get_import_batch(
 ):
     """
     Fetch details of a specific import run.
-    
-    Example: GET /imports/batch/5
-    
-    Returns the ImportBatchResponse for batch #5, showing what was processed
-    and summary counts.
-    
-    Useful for:
-    - Reviewing what an admin imported
-    - Checking if records were created as expected
-    - Regression testing (compare import results over time)
+
+    Useful for reviewing what an admin imported, checking records were created
+    as expected, and comparing import results over time.
     """
     batch = import_service.get_import_batch(db, batch_id)
     if not batch:
@@ -231,35 +211,18 @@ def preview_import(
     current_user=Depends(require_permission("import_data")),
 ):
     """
-    Preview import without committing changes (dry-run).
-    
-    Useful before final import to:
-    1. Verify files are correct format
-    2. Check sheet detection works
-    3. Spot errors before they hit the database
-    
-    Returns:
-    {
-      "files_submitted": 2,
-      "sheets_detected": [
-        {
-          "filename": "ASR_Oct_2025.xlsx",
-          "sheet_name": "asr",
-          "type": "ASR",
-          "row_count": 147,
-          "sample_rows": [
-            { "student_number": "SMTALI001", "first_name": "Alice", ... }
-          ]
-        }
-      ],
-      "unrecognized_sheets": [],
-      "errors": [],
-      "warnings": [
-        "WARNING: 2 rows have missing email addresses"
-      ]
-    }
-    
-    No changes are made to the database.
+    Preview an import without committing changes (dry-run).
+
+    Useful before a real import to verify file format, check sheet detection,
+    and spot errors before they reach the database.
+
+    No changes are made to the database — import_service.preview_import()
+    never calls db.add() or db.flush(), so nothing here CAN write.
+
+    Note: this endpoint works but is currently unused by the frontend.
+    ASRImport.tsx's final version has a single "Upload and Import" button;
+    the preview step was deliberately dropped to reduce surface area, not
+    because anything here is broken.
     """
     if not files:
         raise HTTPException(status_code=400, detail="No files provided")
@@ -278,7 +241,15 @@ def preview_import(
             files=workbooks,
         )
         return preview
+
     except ValueError as e:
+        # Same reasoning as import_batch — our own messages are user-facing.
         raise HTTPException(status_code=400, detail=f"Parse error: {str(e)}")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Preview failed: {str(e)}")
+
+    except Exception:
+        # CHANGED: same fix as import_batch — no raw exception text to the client.
+        logger.exception("Preview failed for program_id=%s", program_id)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not preview this file. Please check it is a valid Excel file.",
+        )

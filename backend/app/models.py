@@ -123,6 +123,15 @@ class Criteria(Base):
  
     id = Column(Integer, primary_key=True, index=True)
     program_id = Column(Integer, ForeignKey("programs.id"), nullable=False)
+
+    # ADDED: which applicant pathway these thresholds apply to.
+    # CSC05 (internal, UCT undergrads) and CSC06 (external/IT applicants)
+    # are two routes into the same programme, and the client brief states
+    # criteria "vary by applicant institution and programme" — so a single
+    # threshold pair per programme could not represent the real rules.
+    # Previously there was one Criteria row per programme, which is why
+    # Criteria.tsx's two-section CSC05/CSC06 layout had nowhere to save to.
+    source = Column(Enum(ApplicantPathway), nullable=False)
  
     # Thresholds for automatic accept/reject
     threshold_accept = Column(Float, nullable=False)  # Min average to accept
@@ -140,8 +149,11 @@ class Criteria(Base):
     program = relationship("Program", back_populates="criteria")
     set_by_user = relationship("User", back_populates="criteria_set")
  
+    # CHANGED: was UniqueConstraint("program_id") — one criteria row per
+    # programme. Now one row per (programme, pathway), so CS Honours can
+    # hold separate CSC05 and CSC06 thresholds simultaneously.
     __table_args__ = (
-        UniqueConstraint("program_id", name="uq_criteria_per_program"),
+        UniqueConstraint("program_id", "source", name="uq_criteria_per_program_source"),
     )
  
  

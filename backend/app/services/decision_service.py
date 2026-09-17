@@ -67,7 +67,7 @@ def mark_exported(db, decision_id: int, exported_by: int) -> AdmissionDecision:
     export run. Kept separate from record_decision — exporting happens later,
     as its own deliberate action, not at the moment a decision is first made.
     """
-    decision = db.query(AdmissionDecision).get(decision_id)
+    decision = db.get(AdmissionDecision, decision_id)
     if decision is None:
         raise ValueError(f"No decision found with id {decision_id}")
  
@@ -149,7 +149,7 @@ def build_decision_export_workbook(db, program_id: int):
         for row in rows:
             ws.append([row[h] for h in headers])
 
-    program = db.query(Program).get(program_id)
+    program = db.get(Program, program_id)
     program_code = program.code if program else str(program_id)
     date_str = datetime.now(timezone.utc).date().isoformat()
     filename = f"Decisions-{program_code}-{date_str}.xlsx"
@@ -208,7 +208,7 @@ def get_ranked_applicants_for_decision(db, program_id: int) -> list[dict]:
     application_by_applicant = {a.applicant_id: a for a in applications}
     results = []
     for rank, entry in enumerate(ranked, start=1):
-        applicant = db.query(Applicant).get(entry["applicant_id"])
+        applicant = db.get(Applicant, entry["applicant_id"])
         application = application_by_applicant.get(entry["applicant_id"])
         latest = get_latest_decision(db, application.id) if application else None
         results.append({

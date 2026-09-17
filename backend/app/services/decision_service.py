@@ -115,15 +115,24 @@ def get_program_decisions(db, program_id: int, status_filter: DecisionStatus | N
     return results
 
 
-def export_to_asr(db, program_id: int, exported_by: int) -> dict:
+def build_decision_export_workbook(db, program_id: int):
     """
-    Builds the outbound Decisions-<program_code>-<date>.xlsx and marks every
-    included decision as exported. Reuses application_service.export_decision_list()
-    for the row data (already the confirmed ASR-matching shape: Campus Id,
-    Academic Plan, Last Name, First Name, Decision) rather than re-deriving it —
-    that function's whole job is producing exactly this data.
+    Builds the outbound Decisions-<program_code>-<date>.xlsx workbook for a
+    program, in memory, with no side effects (no disk write, no marking
+    decisions as exported) — the shared building block behind both
+    export_to_asr() below (which additionally writes the file to disk and
+    marks decisions exported) and the /export/{program_id}/download endpoint
+    (which just needs the bytes to stream to the browser).
+
+    Reuses application_service.export_decision_list() for the row data
+    (already the confirmed ASR-matching shape: Campus Id, Academic Plan,
+    Last Name, First Name, Decision) rather than re-deriving it — that
+    function's whole job is producing exactly this data.
+
+    Returns (buffer, filename) — buffer is a BytesIO positioned at the start,
+    ready to read or stream.
     """
-    import os
+    from io import BytesIO
     from datetime import datetime, timezone
     from openpyxl import Workbook
     from app.services import application_service
@@ -142,11 +151,31 @@ def export_to_asr(db, program_id: int, exported_by: int) -> dict:
 
     program = db.query(Program).get(program_id)
     program_code = program.code if program else str(program_id)
+    date_str = datetime.now(timezone.utc).date().isoformat()
+    filename = f"Decisions-{program_code}-{date_str}.xlsx"
+
+    buffer = BytesIO()
+    wb.save(buffer)
+    buffer.seek(0)
+    return buffer, filename
+
+
+def export_to_asr(db, program_id: int, exported_by: int) -> dict:
+    """
+    Builds the outbound Decisions-<program_code>-<date>.xlsx and marks every
+    included decision as exported. Delegates the actual workbook-building to
+    build_decision_export_workbook() so the on-disk export here and the
+    browser download endpoint always produce the same file for the same data.
+    """
+    import os
+
+    buffer, filename = build_decision_export_workbook(db, program_id)
+
     export_dir = os.getenv("EXPORT_DIR", "/tmp/admit_exports")
     os.makedirs(export_dir, exist_ok=True)
-    date_str = datetime.now(timezone.utc).date().isoformat()
-    file_path = os.path.join(export_dir, f"Decisions-{program_code}-{date_str}.xlsx")
-    wb.save(file_path)
+    file_path = os.path.join(export_dir, filename)
+    with open(file_path, "wb") as f:
+        f.write(buffer.getvalue())
 
     # Mark every exported decision — mirrors mark_exported()'s single-decision
     # logic, applied across the batch that just got written to the file.

@@ -202,3 +202,38 @@ def get_ranking_preview(
         return preview
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Preview failed: {str(e)}")
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# HELPER - Get qualification summary for a program (thresholds already set)
+# ════════════════════════════════════════════════════════════════════════════
+
+@router.get("/{program_id}/qualification-summary")
+def get_qualification_summary(
+    program_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(require_permission("view_all")),
+):
+    """
+    How many of this program's applicants qualify (accept/borderline/reject)
+    against the criteria thresholds actually set right now for this program —
+    the counts the Criteria page shows next to "Current Criteria". Distinct
+    from /ranking-preview above, which sweeps a set of candidate thresholds
+    not yet committed to.
+
+    Returns:
+    {
+      "program_id": 1,
+      "threshold_accept": 72.0,
+      "threshold_reject": 60.0,
+      "applicants_total": 150,
+      "accept_count": 80,
+      "borderline_count": 40,
+      "reject_count": 25,
+      "not_yet_ranked_count": 5
+    }
+    """
+    summary = criteria_service.get_qualification_summary(db, program_id)
+    if summary is None:
+        raise HTTPException(status_code=404, detail="Criteria not found for this program")
+    return summary

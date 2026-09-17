@@ -218,3 +218,43 @@ def get_ranking_preview(db, program_id: int) -> dict:
         "applicants_total": len(applicant_ids),
         "thresholds": threshold_rows,
     }
+
+
+def get_qualification_summary(db, program_id: int) -> dict | None:
+    """
+    Counts how many of this program's applicants fall into each
+    classification (accept / borderline / reject / not yet rankable) right
+    now, against the criteria thresholds actually saved for this program —
+    distinct from get_ranking_preview above, which sweeps a set of candidate
+    thresholds a convener hasn't committed to yet. This backs the Criteria
+    page's "X of Y applicants qualify" summary for the threshold that's
+    actually in effect.
+
+    Returns None if no criteria has been set for this program yet — there's
+    nothing to summarize an applicant pool against.
+    """
+    from app.services import application_service, ranking_service
+
+    criteria = get_criteria(db, program_id)
+    if criteria is None:
+        return None
+
+    applications = application_service.list_applications(db, program_id=program_id)
+    applicant_ids = [a.applicant_id for a in applications]
+    ranked = ranking_service.rank_applicants(db, program_id, applicant_ids)
+
+    accept_count = sum(1 for r in ranked if r["classification"] == "accept")
+    borderline_count = sum(1 for r in ranked if r["classification"] == "borderline")
+    reject_count = sum(1 for r in ranked if r["classification"] == "reject")
+    not_yet_ranked_count = sum(1 for r in ranked if r["classification"] == "no_verified_marks")
+
+    return {
+        "program_id": program_id,
+        "threshold_accept": criteria.threshold_accept,
+        "threshold_reject": criteria.threshold_reject,
+        "applicants_total": len(applicant_ids),
+        "accept_count": accept_count,
+        "borderline_count": borderline_count,
+        "reject_count": reject_count,
+        "not_yet_ranked_count": not_yet_ranked_count,
+    }

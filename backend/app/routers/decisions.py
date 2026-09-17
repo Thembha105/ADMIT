@@ -9,6 +9,7 @@ Requires: decision_service with read/write/export functions.
 """
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -213,6 +214,39 @@ def export_decisions(
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Export failed: {str(e)}")
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# EXPORT - Download the decisions export as an actual .xlsx file
+# ════════════════════════════════════════════════════════════════════════════
+
+@router.get("/export/{program_id}/download")
+def download_decision_export(
+    program_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(require_permission("export_decisions")),
+):
+    """
+    Streams the Decisions-<program_code>-<date>.xlsx file straight to the
+    browser as a download — this is what the Decisions page's "Download"
+    button calls, as distinct from POST /export/{program_id} above, which
+    writes the file to disk and marks decisions exported. Builds the
+    workbook fresh from the current decision data so what's downloaded
+    always matches what was just exported, without repeating the
+    mark-as-exported side effect a second time.
+
+    Requires: Admin or Convener role (same as the export above).
+    """
+    try:
+        buffer, filename = decision_service.build_decision_export_workbook(db, program_id)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Download failed: {str(e)}")
+
+    return StreamingResponse(
+        buffer,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 # ════════════════════════════════════════════════════════════════════════════

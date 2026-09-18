@@ -1,465 +1,992 @@
 import { useEffect, useState } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import "../index.css";
+
 import Sidebar from "../components/Sidebar";
 import type { Role } from "../types";
 import { apiFetch, ApiError } from "../api/client";
 
-// ══════════════════════════════════════════════════════════════════
-// Types — matching real backend response shapes, not invented fields.
-// The old version had `citizenship`, hardcoded course columns, and a
-// fabricated transcript filename — none of which exist on the backend.
-// ══════════════════════════════════════════════════════════════════
+import { apiFetch, ApiError } from "../api/client";
 
-interface ApplicantFull {
+// Applicant information returned by the backend
+interface Applicant {
   id: number;
   student_number: string;
   first_name: string;
   last_name: string;
-  email: string | null;
-  source: "csc05" | "csc06";
-  institution: string | null;
-  motivation_text: string | null;
-  motivation_included_in_review: boolean;
-}
 
-// Comes from the same composite list endpoint Applicants.tsx already uses —
-// reused here rather than building a second endpoint, since it already
-// carries application_id, average, and status in one call.
-interface ApplicantListRow {
-  id: number;
-  student_number: string;
+  email: string | null;
+  citizenship: string | null;
+
+  source: string | null;
+  institution: string | null;
+
   application_id: number | null;
   application_status: string | null;
+
   decision_status: string | null;
+
+  academic_plan: string | null;
+
+  csc2001f: number | null;
+  csc2002s: number | null;
+  csc3002f: number | null;
+  csc3003s: number | null;
+
   average: number | null;
-  marks_count: number;
-}
 
-interface MarkRow {
-  id: number;
-  source: "uct" | "external";
-  course_id: string | null;
-  course_name: string | null;
-  mark: number;
-  verified: boolean;
-  status: "pending_verification" | "verified" | "rejected" | null;
+  transcript: string | null;
+  motivation: string | null;
 }
-
-interface CriteriaRow {
-  threshold_accept: number;
-  threshold_reject: number;
-}
-
-interface VoteEntry {
-  voter_id: number;
-  voter_name: string;
-  vote: "accept" | "reject";
+// Committee vote
+interface Vote {
+  member_id: number;
+  vote: "Accept" | "Reject";
   voted_at: string;
 }
 
-interface VotesResponse {
-  votes: VoteEntry[];
-  current_user_has_voted: boolean;
+// Review information
+interface Review {
+  classification:
+    | "ACCEPT"
+    | "REJECT"
+    | "BORDERLINE"
+    | "PENDING";
+
+  votes: Vote[];
+
+  my_vote: "Accept" | "Reject" | null;
+
+  accept_votes: number;
+  reject_votes: number;
+
+  total_votes: number;
 }
 
-interface DecisionRow {
-  decision_status: string;
-  decision_type: string | null;
-  decision_reason: string | null;
-  decision_date: string;
+// Backend response
+interface ApplicantDetailsResponse {
+  applicant: Applicant;
+  review: Review;
 }
 
-interface Program {
-  id: number;
-}
-
+// Props
 interface ApplicantDetailsProps {
   role: Role;
 }
 
-// Mirrors ranking_service.classify_applicant's own logic exactly, so the
-// page never disagrees with what the backend would compute. Kept as a pure
-// function so it's easy to verify against that source.
-function classify(
-  average: number | null,
-  criteria: CriteriaRow | null
-): "accept" | "reject" | "borderline" | "no_criteria" | "no_verified_marks" {
-  if (criteria === null) return "no_criteria";
-  if (average === null) return "no_verified_marks";
-  if (average >= criteria.threshold_accept) return "accept";
-  if (average <= criteria.threshold_reject) return "reject";
-  return "borderline";
-}
+type Decision =
+  | "Firm Offer"
+  | "Conditional Offer"
+  | "Deny: Not competitive";
 
-function ApplicantDetails({ role }: ApplicantDetailsProps) {
-  const { campusID } = useParams(); // route param name kept from the original — this is a student_number
+// ADDED: the backend doesn't send a committee size anywhere on Review, so
+// this is hardcoded to match the original 3-member mockup. If a program
+// can ever have a committee that isn't exactly 3 people, this needs to
+// become a real field from the backend instead — the grid below draws
+// exactly this many slots regardless of how many people actually exist.
+const COMMITTEE_SIZE = 3;
+
+
+// Component
+function ApplicantDetails({
+  role
+}: ApplicantDetailsProps) {
+
+  const userCanVote = canVote(role);
+  const userCanDecide = canDecide(role);
+
+  const { campusID } =
+    useParams<{ campusID: string }>();
+
   const navigate = useNavigate();
-  const [overrideReason, setOverrideReason] = useState("");
-  const [applicant, setApplicant] = useState<ApplicantFull | null>(null);
-  const [listRow, setListRow] = useState<ApplicantListRow | null>(null);
-  const [marks, setMarks] = useState<MarkRow[]>([]);
-  const [criteria, setCriteria] = useState<CriteriaRow | null>(null);
-  const [votesData, setVotesData] = useState<VotesResponse | null>(null);
-  const [decision, setDecision] = useState<DecisionRow | null>(null);
+
+  // State
+  const [applicant, setApplicant] = useState<Applicant | null>(null);
+
+  const [review, setReview] = useState<Review | null>(null);
 
   const [loading, setLoading] = useState(true);
+
   const [loadError, setLoadError] = useState<string | null>(null);
+
   const [voteError, setVoteError] = useState<string | null>(null);
-  const [isVoting, setIsVoting] = useState(false);
-  
 
-  async function loadAll() {
-    if (!campusID) return;
-    try {
-      const programs = await apiFetch<Program[]>("/programs/");
-      if (programs.length === 0) {
-        setLoadError("No programme found.");
-        setLoading(false);
-        return;
-      }
-      const programId = programs[0].id;
+  const [submittingVote, setSubmittingVote] = useState(false);
 
-      // Reuses the same composite endpoint Applicants.tsx uses — gives us
-      // average, application_id and status without a second bespoke call.
-      const list = await apiFetch<ApplicantListRow[]>(`/applicants/list/${programId}`);
-      const row = list.find((r) => r.student_number === campusID);
-      if (!row) {
-        setLoadError(`No applicant found with student number ${campusID}.`);
-        setLoading(false);
-        return;
-      }
-      setListRow(row);
+  const [submittingDecision, setSubmittingDecision] = useState(false);
 
-      const full = await apiFetch<ApplicantFull>(`/applicants/${row.id}`);
-      setApplicant(full);
-
-      const applicantMarks = await apiFetch<MarkRow[]>(`/marks/applicant/${row.id}`);
-      setMarks(applicantMarks);
-
-      // Criteria may not exist yet for this pathway — a 404 here is a real,
-      // expected state (a new programme with thresholds not yet set), not
-      // an error to surface as a page failure.
-      try {
-        const c = await apiFetch<CriteriaRow>(`/criteria/${programId}/${full.source}`);
-        setCriteria(c);
-      } catch {
-        setCriteria(null);
-      }
-
-      if (row.application_id) {
-        const votes = await apiFetch<VotesResponse>(
-          `/committee-votes/application/${row.application_id}`
+  // Load applicant details
+  useEffect(() => {
+    let cancelled = false;
+    
+    async function loadApplicant() {
+      if (!campusID) {
+        setLoadError(
+          "No applicant was specified."
         );
-        setVotesData(votes);
+        setLoading(false);
+        return;
+      }
 
-        try {
-          const d = await apiFetch<DecisionRow>(`/decisions/application/${row.application_id}`);
-          setDecision(d);
-        } catch {
-          setDecision(null); // no decision recorded yet — normal, not an error
+      try {
+        setLoading(true);
+        setLoadError(null);
+
+        const data =
+          await apiFetch<ApplicantDetailsResponse>(
+            `/applicants/${campusID}/details`
+          );
+
+        if (cancelled) {
+          return;
+        }
+
+        setApplicant(data.applicant);
+
+        setReview(data.review);
+
+      } catch (err) {
+
+        if (cancelled) {
+          return;
+        }
+
+        setLoadError(
+          err instanceof ApiError
+            ? err.message
+            : "Could not load applicant details."
+        );
+
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
         }
       }
-    } catch (err) {
-      setLoadError(
-        err instanceof ApiError ? err.message : "Could not load applicant. Is the backend running?"
-      );
-    } finally {
-      setLoading(false);
     }
-  }
 
-  useEffect(() => {
-    loadAll();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    loadApplicant();
+
+    return () => {
+      cancelled = true;
+    };
+
   }, [campusID]);
 
-  async function handleConvenerDecision(status: "accepted" | "rejected") {
-  if (!listRow?.application_id) return;
-  setIsVoting(true);
-  setVoteError(null);
-  try {
-    await apiFetch("/decisions/", {
-      method: "POST",
-      body: {
-        application_id: listRow.application_id,
-        decision_status: status,
-        // "convener_decision" (not "convener_override") — the convener may
-        // be deciding FIRST, with nothing to override. criteria_service's
-        // recalculate_all_decisions checks for this exact value to avoid
-        // overturning it automatically later.
-        decision_type: "convener_decision",
-        decision_reason:
-          overrideReason.trim() ||
-          (committeeHasDecided
-            ? "Convener decision, overriding committee vote"
-            : "Convener decision"),
-        condition_text: null,
-      },
-    });
-    setOverrideReason("");
-    // Decisions are append-only — this new row becomes the latest, so it
-    // supersedes any prior one without needing to edit or delete anything.
-    await loadAll();
-  } catch (err) {
-    setVoteError(err instanceof ApiError ? err.message : "Could not record the decision.");
-  } finally {
-    setIsVoting(false);
-  }
-}
+  // Submit committee vote
+  async function handleVote(
+    vote: "Accept" | "Reject"
+  ) {
 
-  async function handleVote(vote: "accept" | "reject") {
-    if (!listRow?.application_id) return;
-    setIsVoting(true);
-    setVoteError(null);
-    try {
-      await apiFetch(`/committee-votes/application/${listRow.application_id}?vote=${vote}`, {
-        method: "POST",
-      });
-      // Re-fetch rather than update local state by hand — the vote may have
-      // just completed quorum and produced a real decision server-side,
-      // which local state has no way to predict correctly.
-      await loadAll();
-    } catch (err) {
-      setVoteError(err instanceof ApiError ? err.message : "Could not record your vote.");
-    } finally {
-      setIsVoting(false);
+    if (!campusID) {
+      return;
+    }
+  // Do not allow another vote from this member if vote already recorded.
+    if (review?.my_vote) {
+      return;
     }
   }
 
+    //role that isn't allowed to vote at all shouldn't be able to trigger this
+    if (!userCanVote) {
+      return;
+    }
+  }
+
+    try {
+      setSubmittingVote(true);
+
+      setVoteError(null);
+
+      await apiFetch(
+        `/applicants/${campusID}/votes`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            vote
+          })
+        }
+      );
+
+
+      /* Get the updated review from the backend */
+      const updatedReview =
+        await apiFetch<Review>(
+          `/applicants/${campusID}/review`
+        );
+
+      setReview(updatedReview);
+
+    } catch (err) {
+
+      setVoteError(
+        err instanceof ApiError
+          ? err.message
+          : "Could not submit vote."
+      );
+
+    } finally {
+      setSubmittingVote(false);
+    }
+  }
+
+  // Submit decision
+  async function handleDecision(
+    decision: Decision
+  ) {
+
+    if (!campusID) {
+      return;
+    }
+
+    if (!userCanDecide) {
+      return;
+    }
+
+    try {
+      setSubmittingDecision(true);
+      setLoadError(null);
+
+      await apiFetch(
+        `/applicants/${campusID}/decision`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            decision
+          })
+        }
+      );
+
+       /* Return to Applicants after the backend saves decision */
+      navigate("/applicants");
+
+    } catch (err) {
+
+      setLoadError(
+        err instanceof ApiError
+          ? err.message
+          : "Could not save the decision."
+      );
+
+
+    } finally {
+      setSubmittingDecision(false);
+    }
+  }
+
+  // Loading screen
   if (loading) {
+
     return (
+
       <div className="app">
-        <Sidebar role={role} active="applicants" />
+
+        <Sidebar
+          role={role}
+          active="applicants"
+        />
+
         <main className="main">
-          <p>Loading applicant...</p>
+
+          <div className="page-header">
+
+            <p className="page-subtitle">
+              Honours Admissions
+            </p>
+
+            <h1>
+              Applicant Details
+            </h1>
+
+            <p className="page-subtitle">
+              Loading applicant...
+            </p>
+
+          </div>
+
         </main>
+
       </div>
+
     );
+
   }
 
-  if (loadError || !applicant || !listRow) {
+  // Error screen
+  if (loadError || !applicant) {
+
     return (
+
       <div className="app">
-        <Sidebar role={role} active="applicants" />
+
+        <Sidebar
+          role={role}
+          active="applicants"
+        />
+
         <main className="main">
-          <button className="back-button" onClick={() => navigate("/applicants")}>
-            Back to Applicants
+
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={() =>
+              navigate("/applicants")
+            }
+          >
+            ← Back to Applicants
           </button>
-          <p className="error-message">{loadError ?? "Applicant not found."}</p>
+
+
+          <div className="error-message">
+
+            {loadError ||
+              "Applicant could not be found."}
+
+          </div>
+
         </main>
+
       </div>
+
     );
+
   }
 
-  const classification = classify(listRow.average, criteria);
-  // Points 3 + 7 of the spec: only a borderline classification needs
-  // committee review — and only while no decision has been recorded yet.
-  // Once a decision exists (quorum was reached), voting is closed.
-  // A decision closes voting once it is FINAL. UNDER_REVIEW does not count —
-// that's the system saying a human decision is still needed, which is what
-// voting and convener decisions produce.
-const votingIsClosed = decision !== null && decision.decision_status !== "under_review";
-const needsCommitteeReview = classification === "borderline" && !votingIsClosed;
-// Whether a convener acting now would be overriding an existing human
-// judgement, or simply deciding first — changes both wording and the
-// decision_reason recorded.
-const committeeHasDecided = decision?.decision_type === "committee_vote";
+  // Determine whether applicant is borderline
+  const isBorderline =
+    review?.classification === "BORDERLINE";
 
+  const hasMajority = (review?.total_votes ?? 0) >= 2;
+
+  const majorityIsAccept =
+    !!review && review.accept_votes > review.reject_votes;
+
+  // ADDED: precomputes the three slot categories the vote-grid below draws.
+  // A slot is exactly one of:
+  //   - "cast"    -> someone has already voted; always locked/read-only.
+  //   - "you"     -> nobody has voted here yet, and it's your own vote to
+  //                  cast right now; only this one slot is ever interactive.
+  //   - "pending" -> nobody has voted here yet and it isn't you; locked
+  //                  the same way a "cast" slot is, just with no value yet.
+  // This mirrors the old mockup's per-member locking, but driven by real
+  // vote data instead of local component state.
+  const castVotes = review?.votes ?? [];
+  const emptySlotCount = Math.max(COMMITTEE_SIZE - castVotes.length, 0);
+  const currentUserHasOpenSlot =
+    !!review && !review.my_vote && userCanVote && emptySlotCount > 0;
+  const pendingOtherSlotCount = currentUserHasOpenSlot
+    ? emptySlotCount - 1
+    : emptySlotCount;
+
+  // Render
   return (
+
     <div className="app">
-      <Sidebar role={role} active="applicants" />
+
+      <Sidebar
+        role={role}
+        active="applicants"
+      />
+
       <main className="main">
-        <button className="back-button" onClick={() => navigate("/applicants")}>
-          Back to Applicants
-        </button>
 
-        <div className="applicant-header">
-          <h1>Applicant Details</h1>
-          <h2>{applicant.first_name} {applicant.last_name}</h2>
-          <p className="applicant-id-large">Student Number: {applicant.student_number}</p>
+        <div className="page-header">
+
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={() =>
+              navigate("/applicants")
+            }
+          >
+            ← Back to Applicants
+          </button>
+
+
+          <p className="page-subtitle">
+            Honours Admissions
+          </p>
+
+          <h1>
+            {applicant.first_name}{" "}
+            {applicant.last_name}
+          </h1>
+
+          <p className="page-subtitle">
+
+            Student Number:{" "}
+
+            {applicant.student_number}
+
+          </p>
+
         </div>
 
-        <div className="details-card">
-          <h2>Personal Information</h2>
-          <div className="information-grid">
-            <span className="info-label">Email:</span>
-            <span className="info-value">{applicant.email ?? "—"}</span>
-            {applicant.source === "csc06" && (
-              <>
-                <span className="info-label">Institution:</span>
-                <span className="info-value">{applicant.institution ?? "Not yet recorded"}</span>
-              </>
-            )}
+
+        {/* ERROR*/}
+        {loadError && (
+
+          <div className="error-message">
+            {loadError}
           </div>
-        </div>
 
-        <div className="details-card">
-          <h2>Application</h2>
+        )}
+
+        {/*  APPLICANT INFORMATION */}
+        <section className="details-card">
+
+          <h2>
+            Applicant Information
+          </h2>
+
           <div className="information-grid">
-            <span className="info-label">Pathway:</span>
-            <span className="info-value">{applicant.source.toUpperCase()}</span>
-            <span className="info-label">Status:</span>
-            <span className="info-value">
-              {listRow.application_status?.replace(/_/g, " ") ?? "—"}
-            </span>
-          </div>
-        </div>
+            <div>
+              <span className="info-label">
+                First Name
+              </span>
 
-        <div className="details-card">
-          <h2>Academic Results</h2>
-          {marks.length === 0 ? (
-            <p>No marks on file yet.</p>
-          ) : (
-            <div className="information-grid">
-              {marks.map((m) => (
-                <>
-                  <span className="info-label" key={`${m.id}-label`}>
-                    {m.course_id ?? m.course_name}
-                    {m.status !== "verified" && (
-                      <em> ({m.status?.replace(/_/g, " ")}, not counted)</em>
-                    )}
-                  </span>
-                  <span className="info-value" key={`${m.id}-value`}>{m.mark}%</span>
-                </>
-              ))}
-              <span className="info-label"><strong>Average (verified only)</strong></span>
               <span className="info-value">
-                <strong>{listRow.average !== null ? `${listRow.average}%` : "No verified marks yet"}</strong>
+                {applicant.first_name}
               </span>
             </div>
-          )}
-        </div>
 
-        {applicant.motivation_text && (
-          <div className="details-card">
-            <h2>Motivation</h2>
-            <p>{applicant.motivation_text}</p>
+            <div>
+              <span className="info-label">
+                Last Name
+              </span>
+
+              <span className="info-value">
+                {applicant.last_name}
+              </span>
+            </div>
+
+
+            <div>
+              <span className="info-label">
+                Student Number
+              </span>
+
+              <span className="info-value">
+                {applicant.student_number}
+              </span>
+            </div>
+
+
+            <div>
+              <span className="info-label">
+                Email
+              </span>
+
+              <span className="info-value">
+                {applicant.email || "—"}
+              </span>
+            </div>
+
+            <div>
+              <span className="info-label">
+                Citizenship
+              </span>
+
+              <span className="info-value">
+                {applicant.citizenship || "—"}
+              </span>
+            </div>
+
+            <div>
+              <span className="info-label">
+                Pathway
+              </span>
+
+              <span className="info-value">
+                {applicant.source
+                  ? applicant.source.toUpperCase()
+                  : "—"}
+              </span>
+            </div>
+
+            <div>
+              <span className="info-label">
+                Institution
+              </span>
+
+              <span className="info-value">
+                {applicant.institution || "—"}
+              </span>
+            </div>
+
+            <div>
+              <span className="info-label">
+                Academic Plan
+              </span>
+
+              <span className="info-value">
+                {applicant.academic_plan || "—"}
+              </span>
+            </div>
+
           </div>
-        )}
 
-        <div className="details-card">
-          <h3>Committee Review</h3>
+        </section>
 
-          {classification === "no_criteria" && (
-            <p>No admission criteria set yet for this pathway — nothing to classify against.</p>
-          )}
-          {classification === "no_verified_marks" && (
-            <p>This applicant has no verified marks yet, so cannot be classified.</p>
-          )}
-          {(classification === "accept" || classification === "reject") && (
-            <p>
-              Average of {listRow.average}% is {classification === "accept" ? "above" : "at or below"}{" "}
-              the {classification === "accept" ? "accept" : "reject"} threshold — automatically{" "}
-              <strong>{classification}ed</strong>. No committee review required.
-            </p>
-          )}
 
-          {classification === "borderline" && (
-            <>
-              <p>
-                Average of {listRow.average}% falls between the reject and accept thresholds —
-                committee review required.
-              </p>
+        {/* APPLICATION STATUS */}
 
-              {votingIsClosed && (
-                <p>
-                    <strong>
-                    {decision?.decision_type === "convener_decision"
-                        ? "The convener has already decided this application — no further voting is needed."
-                        : "A final decision has already been recorded for this application."}
-                    </strong>
-                </p>
-              )}
+        <section className="details-card">
 
-              <h4>Votes so far</h4>
-              {votesData && votesData.votes.length > 0 ? (
-                <ul>
-                  {votesData.votes.map((v) => (
-                    <li key={v.voter_id}>
-                      {v.voter_name}: <strong>{v.vote}</strong>
-                    </li>
-                  ))}
-                </ul>
+          <h2>
+            Application
+          </h2>
+
+
+          <div className="information-grid">
+
+            <div>
+
+              <span className="info-label">
+                Application Status
+              </span>
+
+              <span className="info-value">
+
+                {applicant.application_status
+                  ?.replace(/_/g, " ")
+                  .replace(
+                    /^\w/,
+                    (c) => c.toUpperCase()
+                  ) || "—"}
+
+              </span>
+
+            </div>
+
+            <div>
+
+              <span className="info-label">
+                Decision
+              </span>
+
+              <span className="info-value">
+
+                {applicant.decision_status
+                  ?.replace(/_/g, " ")
+                  .replace(
+                    /^\w/,
+                    (c) => c.toUpperCase()
+                  ) || "Pending"}
+
+              </span>
+
+            </div>
+
+          </div>
+
+        </section>
+
+
+        {/*  ACADEMIC INFORMATION */}
+
+        <section className="details-card">
+
+          <h2>
+            Academic Information
+          </h2>
+
+          <div className="information-grid">
+
+            <div>
+
+              <span className="info-label">
+                CSC2001F
+              </span>
+
+              <span className="info-value">
+                {applicant.csc2001f ?? "—"}
+              </span>
+
+            </div>
+
+            <div>
+
+              <span className="info-label">
+                CSC2002S
+              </span>
+
+              <span className="info-value">
+                {applicant.csc2002s ?? "—"}
+              </span>
+
+            </div>
+
+            <div>
+
+              <span className="info-label">
+                CSC3002F
+              </span>
+
+              <span className="info-value">
+                {applicant.csc3002f ?? "—"}
+              </span>
+
+            </div>
+
+            <div>
+
+              <span className="info-label">
+                CSC3003S
+              </span>
+
+              <span className="info-value">
+                {applicant.csc3003s ?? "—"}
+              </span>
+
+            </div>
+
+            <div>
+              <span className="info-label">
+                Verified Average
+              </span>
+
+              <span className="info-value">
+                {applicant.average !== null
+                  ? `${applicant.average}%`
+                  : "—"}
+              </span>
+            </div>
+
+          </div>
+
+        </section>
+
+
+        {/* DOCUMENTS */}
+        <section className="details-card">
+
+          <h2>
+            Documents
+          </h2>
+
+          <div className="document-list">
+
+            <div className="document-item">
+
+              <span>
+                Transcript
+              </span>
+
+              {applicant.transcript ? (
+
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() =>
+                    window.open(
+                      `/api/documents/${applicant.transcript}`,
+                      "_blank"
+                    )
+                  }
+                >
+                  View
+                </button>
+
               ) : (
-                <p>No votes cast yet.</p>
+
+                <span>
+                  Not available
+                </span>
+
               )}
 
-              {voteError && <p className="error-message">{voteError}</p>}
+            </div>
 
-              {role === "committee_member" && needsCommitteeReview && (
-                votesData?.current_user_has_voted ? (
-                  <p><em>You have already voted on this application.</em></p>
-                ) : (
+            <div className="document-item">
+
+              <span>
+                Motivation
+              </span>
+
+              {applicant.motivation ? (
+
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() =>
+                    window.open(
+                      `/api/documents/${applicant.motivation}`,
+                      "_blank"
+                    )
+                  }
+                >
+                  View
+                </button>
+
+              ) : (
+
+                <span>
+                  Not available
+                </span>
+
+              )}
+
+            </div>
+
+          </div>
+
+        </section>
+
+
+        {/* BORDERLINE → COMMITTEE REVIEW */}
+        {isBorderline && review && (
+          <div className="details-card">
+
+            <h3>Applicant Review</h3>
+
+            <p className="review-description">
+              This applicant has been classified as borderline according
+              to the current admissions criteria — committee members vote
+              below, and the decision is finalized once a majority is
+              reached.
+            </p>
+
+            <div className="review-average">
+              <span>Average</span>
+              <span>
+                {applicant.average !== null
+                  ? `${applicant.average}%`
+                  : "—"}
+              </span>
+            </div>
+
+            <h3>Committee Votes</h3>
+
+            {voteError && (
+              <div className="error-message">
+                {voteError}
+              </div>
+            )}
+
+            {/* CHANGED: rebuilt as the same three-slot vote-grid the
+                original mockup used, instead of a flat list of cast votes
+                plus a separate "Your Vote" box. Every slot is one of:
+                already-voted (locked text), your own open vote
+                (interactive), or another member's still-pending vote
+                (locked placeholder — you can't vote on their behalf, so
+                it's never clickable). */}
+            <div className="vote-grid">
+
+              {castVotes.map((v) => (
+                <div className="vote-member" key={`voted-${v.member_id}`}>
+                  <label>Committee Member {v.member_id}: </label>
+                  <span>{v.vote}</span>
+                </div>
+              ))}
+
+              {currentUserHasOpenSlot && (
+                <div className="vote-member">
+                  <label>Your vote: </label>
                   <div className="decision-buttons">
                     <button
+                      type="button"
                       className="decision-button"
-                      disabled={isVoting}
-                      onClick={() => handleVote("accept")}
+                      disabled={submittingVote}
+                      onClick={() => handleVote("Accept")}
                     >
-                      Vote Accept
+                      {submittingVote ? "Submitting..." : "Accept"}
                     </button>
+
                     <button
+                      type="button"
                       className="decision-button reject-button"
-                      disabled={isVoting}
-                      onClick={() => handleVote("reject")}
+                      disabled={submittingVote}
+                      onClick={() => handleVote("Reject")}
                     >
-                      Vote Reject
+                      {submittingVote ? "Submitting..." : "Reject"}
                     </button>
                   </div>
-                )
+                </div>
               )}
-            </>
-          )}
-        </div>
 
-        {role === "convener" && classification === "borderline" && (
-            <div className="details-card">
-                <h3>Convener Decision</h3>
-                <p>
-                {committeeHasDecided
-                    ? "The committee has voted. A decision recorded here overrides that outcome."
-                    : "You can record a final decision directly. Doing so closes committee voting for this application."}
-                </p>
-
-                <div className="form-group">
-                <label htmlFor="override-reason">Reason (optional):</label>
-                <input
-                    id="override-reason"
-                    type="text"
-                    className="form-input"
-                    value={overrideReason}
-                    onChange={(e) => setOverrideReason(e.target.value)}
-                    placeholder="e.g. strong motivation letter"
-                />
+              {/* Slots for members who haven't voted and aren't you —
+                  always locked, never a button or select here. */}
+              {Array.from({ length: pendingOtherSlotCount }).map((_, i) => (
+                <div className="vote-member" key={`pending-${i}`}>
+                  <label>Committee Member: </label>
+                  <span>Not yet voted</span>
                 </div>
+              ))}
 
-                {voteError && <p className="error-message">{voteError}</p>}
-
-                <div className="decision-buttons">
-                <button className="decision-button" disabled={isVoting}
-                    onClick={() => handleConvenerDecision("accepted")}>
-                    {committeeHasDecided ? "Override: Accept" : "Decide: Accept"}
-                </button>
-                <button className="decision-button reject-button" disabled={isVoting}
-                    onClick={() => handleConvenerDecision("rejected")}>
-                    {committeeHasDecided ? "Override: Reject" : "Decide: Reject"}
-                </button>
-                </div>
             </div>
+
+            {/* Tally + majority, reusing the same result box styling the
+                original mockup used instead of the previously separate
+                vote-count / vote-status blocks. */}
+            <div className="committee-result">
+              <span>Result:</span>
+              <span
+                className={
+                  hasMajority
+                    ? majorityIsAccept
+                      ? "result-accept"
+                      : "result-reject"
+                    : ""
+                }
+              >
+                {review.accept_votes} / {COMMITTEE_SIZE} accept,{" "}
+                {review.reject_votes} / {COMMITTEE_SIZE} reject
+                {hasMajority &&
+                  ` → ${majorityIsAccept ? "ACCEPT" : "REJECT"}`}
+              </span>
+            </div>
+
+            {/* finalize the decision once a majority exists */}
+            {hasMajority && userCanDecide && (
+
+              <div className="decision-buttons">
+                {majorityIsAccept ? (
+                  <>
+                    <button
+                      type="button"
+                      className="decision-button"
+                      disabled={submittingDecision}
+                      onClick={() =>
+                        handleDecision("Firm Offer")
+                      }
+                    >
+                      Firm Offer
+                    </button>
+
+                    <button
+                      type="button"
+                      className="decision-button"
+                      disabled={submittingDecision}
+                      onClick={() =>
+                        handleDecision("Conditional Offer")
+                      }
+                    >
+                      Conditional Offer
+                    </button>
+                  </>
+
+                ) : (
+
+                  <button
+                    type="button"
+                    className="decision-button reject-button"
+                    disabled={submittingDecision}
+                    onClick={() =>
+                      handleDecision("Deny: Not competitive")
+                    }
+                  >
+                    Deny: Not competitive
+                  </button>
+
+                )}
+
+              </div>
+
+            )}
+
+          </div>
+
         )}
 
-        {decision && decision.decision_status !== "under_review" && (
+        {/* ACCEPT / REJECT APPLICANT — no committee review at all for
+            these applicants; the decision comes straight from the
+            classification below. */}
+        {!isBorderline && review && (
+
           <div className="details-card decision-card">
-            <h2>Admission Decision</h2>
-            <span className="decision-status">{decision.decision_status.replace(/_/g, " ")}</span>
-            {decision.decision_reason && <p>{decision.decision_reason}</p>}
-            <p><em>Recorded {new Date(decision.decision_date).toLocaleString()}</em></p>
+
+            <h2>
+              Admission Decision
+            </h2>
+
+            {/* ADDED: makes explicit — rather than merely implicit from
+                the absence of a vote-grid — that this applicant skips
+                committee review entirely and the convener/admin decides
+                directly from the classification. */}
+            <p className="review-description">
+              This applicant does not require committee review. The
+              decision below is made directly by the convener, based on
+              the classification the admissions criteria produced.
+            </p>
+
+            <p>
+              Classification:{" "}
+              <span className="decision-status">
+                {review.classification}
+              </span>
+            </p>
+
+            {review.classification === "ACCEPT" && userCanDecide && (
+
+              <div className="decision-buttons">
+
+                <button
+                  type="button"
+                  className="decision-button"
+                  disabled={submittingDecision}
+                  onClick={() =>
+                    handleDecision(
+                      "Firm Offer"
+                    )
+                  }
+                >
+                  Firm Offer
+                </button>
+
+                <button
+                  type="button"
+                  className="decision-button"
+                  disabled={submittingDecision}
+                  onClick={() =>
+                    handleDecision(
+                      "Conditional Offer"
+                    )
+                  }
+                >
+                  Conditional Offer
+                </button>
+
+              </div>
+
+            )}
+
+            {review.classification === "REJECT" && userCanDecide && (
+
+              <div className="decision-buttons">
+
+                <button
+                  type="button"
+                  className="decision-button reject-button"
+                  disabled={submittingDecision}
+                  onClick={() =>
+                    handleDecision(
+                      "Deny: Not competitive"
+                    )
+                  }
+                >
+                  Deny: Not competitive
+                </button>
+
+              </div>
+
+            )}
+
+            {review.classification === "PENDING" && (
+              <p>
+                A decision cannot be made yet because required academic information is missing.
+              </p>
+            )}
+
           </div>
+
         )}
+
       </main>
+
     </div>
+
   );
 }
 
 export default ApplicantDetails;
+ 

@@ -159,7 +159,7 @@ function Decisions({ role }: DecisionsProps) {
             <Sidebar role={role} active="decisions" />
 
             {/* Main content */}
-            <main className="Main">
+            <main className="main">
                 {!showExport ? (
                     <>
                         {/* Page header */}

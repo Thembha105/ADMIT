@@ -216,18 +216,25 @@ function Criteria({ role }: CriteriaProps) {
 
   if (!isViewer) {
     return (
-      <div className="app">
-        <Sidebar role={role} active="criteria" />
-        <main className="Main">
-          <div className="page-header">
-            <p className="page-subheader">Honours Admissions</p>
-            <h1>Admissions Criteria</h1>
-          </div>
-          <div className="permission-denied">
-            <p>You don't have permission to view admissions criteria.</p>
-          </div>
-        </main>
-      </div>
+        <div className="app">
+            <Sidebar role={role} active="criteria" />
+            <main className="main">
+                <div className="page-header">
+                    <p className="page-subheader">Honours Admissions</p>
+                    <h1>Admissions Criteria</h1>
+                </div>
+
+                {/* Status messages */}
+                {saveMessage && <div className="success-message">{saveMessage}</div>}
+                {errorMessage && <div className="error-message">{errorMessage}</div>}
+
+                {/* Criteria sections */}
+                <div className="criteria-container-programs">
+                    {renderProgramCriteria("CSC05", "CS05 - Internal Students")}
+                    {renderProgramCriteria("CSC06", "CS06 - External Students")}
+                </div>
+            </main>
+        </div>
     );
   }
 

@@ -1,5 +1,7 @@
-import { NavLink } from "react-router-dom";
+import { useState } from "react";
+import { NavLink, useNavigate } from "react-router-dom";
 import type { Role } from "../types";
+import "../index.css";
 
 interface SidebarProps {
     role: Role;
@@ -7,13 +9,21 @@ interface SidebarProps {
 }
 
 function Sidebar({ role, active }: SidebarProps) {
+    const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
+    const navigate = useNavigate();
     
     // Helper for link styling
     function linkClass(name: string): string {
         return active === name ? "sidebar-item active" : "sidebar-item";
     }
 
+    const handleLogout = () => {
+        setShowLogoutConfirm(false);
+        navigate("/");
+    };
+
     return (
+        <>
         <aside className="sidebar">
             <h2>ADMIT</h2>
 
@@ -47,12 +57,65 @@ function Sidebar({ role, active }: SidebarProps) {
                 </NavLink>
             )}
 
+            {/* Logged-in user */}
+            <div className="sidebar-user">
+                <i className="fas fa-user-circle user-icon"></i>
+
+                <div className="user-details">
+                    <div className="user-name-row">
+                        {/*<i className="fas user-role-icon"></i>*/}
+                            <div className="sidebar-user-name">
+                                {role === "admin"
+                                    ? "Administrator"
+                                    : role === "convener"
+                                    ? "Programme Convener"
+                                    : "Committee Member"}
+                            </div>
+                        </div>    
+                </div>
+            </div>
+
             {/* Logout */}
-            <NavLink to="/" className="sidebar-item">
-                Logout
-            </NavLink>
+            <button
+                    type="button"
+                    className="sidebar-item logout-btn"
+                    onClick={() => setShowLogoutConfirm(true)}
+                >
+                    Logout
+                </button>
         </aside>
+
+        {showLogoutConfirm && (
+                <div className="modal-overlay">
+                    <div className="modal-content">
+                        <h3>Confirm Logout</h3>
+
+                        <p>Are you sure you want to log out?</p>
+
+                        <div className="modal-actions">
+                            <button
+                                type="button"
+                                className="btn-cancel"
+                                onClick={() => setShowLogoutConfirm(false)}
+                            >
+                                Cancel
+                            </button>
+
+                            <button
+                                type="button"
+                                className="btn-confirm"
+                                onClick={handleLogout}
+                            >
+                                Logout
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+        </>
     );
 }
+
+
 
 export default Sidebar;

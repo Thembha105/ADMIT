@@ -184,7 +184,7 @@ function Applicants({ role }: ApplicantsProps) {
     <div className="app">
       <Sidebar role={role} active="applicants" />
 
-      <main className="Main">
+      <main className="main">
         <div className="page-header">
           <p className="page-subheader">Honours Admissions</p>
           <h1>Applicants</h1>

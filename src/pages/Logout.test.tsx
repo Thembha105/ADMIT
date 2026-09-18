@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Routes, Route, Navigate, useNavigate } from "react-router-dom";
 import { describe, it, expect, beforeEach } from "vitest";
 import { useState } from "react";
@@ -39,6 +39,20 @@ function ProtectedPage() {
       <h1>Confidential Applicant Data</h1>
     </div>
   );
+}
+
+/**
+ * Logging out is a two-step flow: the sidebar button opens a confirmation
+ * dialog, and the dialog's own Logout button is what actually ends the
+ * session. Both buttons read "Logout", so the confirm click is scoped to the
+ * dialog rather than matched by text across the whole page.
+ */
+async function logOut() {
+  fireEvent.click(screen.getByRole("button", { name: "Logout" }));
+
+  const dialog = await screen.findByText("Confirm Logout");
+  const modal = dialog.closest(".modal-content") as HTMLElement;
+  fireEvent.click(within(modal).getByRole("button", { name: "Logout" }));
 }
 
 /** Lets a test jump to a route the way a Back button would. */
@@ -88,7 +102,7 @@ describe("logout", () => {
 
     expect(screen.getByText("Confidential Applicant Data")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByText("Logout"));
+    await logOut();
 
     await waitFor(() => {
       expect(screen.getByText("Sign in to ADMIT")).toBeInTheDocument();
@@ -111,7 +125,7 @@ describe("logout", () => {
       </MemoryRouter>
     );
 
-    fireEvent.click(screen.getByText("Logout"));
+    await logOut();
     await waitFor(() => {
       expect(screen.getByText("Sign in to ADMIT")).toBeInTheDocument();
     });

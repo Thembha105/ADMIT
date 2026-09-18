@@ -14,7 +14,7 @@ body {
     display: flex;
     min-height: 100vh;
 }
-/*add more attributes here*/
+
 .page-subtitle {
     font-family: Arial, sans-serif;
 }
@@ -24,6 +24,10 @@ body {
     background: #d46d05;
     color: white;
     padding: 25px;
+    /*Added so sidebar does not move*/
+    position: sticky;
+    top: 0;
+    height: 100vh;
 }
 
 .sidebar h2 {
@@ -57,12 +61,81 @@ body {
     cursor: pointer;
 }
 
+.logout-btn {
+    width: 100%;
+    background: transparent;
+    border: none;
+    text-align: left;
+    font-family: Arial, sans-serif;
+    cursor: pointer;
+}
+
 .sidebar-item:hover {
     background: rgba(255, 255, 255, 0.12);
 }
 
 .sidebar-item.active {
     background: #e69951;
+}
+
+/* Logged-in user */
+
+.sidebar-user {
+    position: absolute;
+    bottom: 25px;
+    left: 25px;
+    right: 25px;
+
+    padding-top: 18px;
+    border-top: 1px solid rgba(255, 255, 255, 0.25);
+
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.user-icon {
+    font-size: 32px;
+    color: white;
+    flex-shrink: 0;
+}
+
+.user-details {
+    min-width: 0;
+}
+
+.sidebar-user-name {
+    font-size: 13px;
+    font-weight: 400;
+    margin-bottom: 3px;
+}
+
+.sidebar-user-role {
+    font-size: 10px;
+    opacity: 0.7;
+}
+
+.user-name-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.user-logo {
+    width: 20px;
+    height: 20px;
+    object-fit: contain;
+}
+
+.user-name-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.user-role-icon {
+    font-size: 12px;
+    color: white;
 }
 
 .main {
@@ -1020,4 +1093,33 @@ body {
 
 .reject-button {
     background: #f5f5f5;
+}
+
+.modal-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+    background: rgba(0, 0, 0, 0.5);
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    z-index: 1000;
+}
+
+.modal-content {
+    background: #fff;
+    padding: 1.5rem;
+    border-radius: 8px;
+    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+    max-width: 400px;
+    width: 100%;
+}
+
+.modal-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    margin-top: 1rem;
 }

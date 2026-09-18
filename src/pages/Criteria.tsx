@@ -267,7 +267,7 @@ function Criteria({ role }: CriteriaProps) {
     return (
       <div className="app">
         <Sidebar role={role} active="criteria" />
-        <main className="Main">
+        <main className="main">
           <div className="page-header">
             <p className="page-subheader">Honours Admissions</p>
             <h1>Admissions Criteria</h1>
@@ -396,7 +396,7 @@ function Criteria({ role }: CriteriaProps) {
   return (
     <div className="app">
       <Sidebar role={role} active="criteria" />
-      <main className="Main">
+      <main className="main">
         <div className="page-header">
           <p className="page-subheader">Honours Admissions</p>
           <h1>Admissions Criteria</h1>

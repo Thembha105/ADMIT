@@ -1,6 +1,10 @@
+import { useState } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import type { Role } from "../types";
-// ADDED: logout has to actually discard the session, not just navigate away.
+import "../index.css";
+// MERGED: the confirmation dialog is kept, but logout has to actually discard
+// the session — confirming and then only navigating away left the JWT in
+// localStorage, so Back (or typing /dashboard) walked straight back in.
 import { logout } from "../api/client";
 
 interface SidebarProps {
@@ -9,6 +13,7 @@ interface SidebarProps {
 }
 
 function Sidebar({ role, active }: SidebarProps) {
+    const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
     const navigate = useNavigate();
 
     // Helper for link styling
@@ -16,21 +21,20 @@ function Sidebar({ role, active }: SidebarProps) {
         return active === name ? "sidebar-item active" : "sidebar-item";
     }
 
-    // ADDED: a real logout.
+    // MERGED: confirm-then-logout.
     //
-    // This used to be a plain <NavLink to="/">, which only changed the URL —
-    // the JWT stayed in localStorage, so the user was never actually signed
-    // out. Anyone could press Back, or type /dashboard, and carry straight on
-    // with a live token that the API still honoured.
-    //
-    // navigate(..., { replace: true }) puts the login screen IN PLACE OF the
-    // page being left, so Back doesn't return to it.
+    // The dialog closes, the session is genuinely discarded (logout() clears
+    // the token AND the stored role), and the login screen REPLACES the page
+    // being left rather than stacking on top of it — so the browser Back
+    // button can't return to it.
     function handleLogout() {
+        setShowLogoutConfirm(false);
         logout();
         navigate("/", { replace: true });
     }
 
     return (
+        <>
         <aside className="sidebar">
             <h2>ADMIT</h2>
 
@@ -64,13 +68,65 @@ function Sidebar({ role, active }: SidebarProps) {
                 </NavLink>
             )}
 
+            {/* Logged-in user */}
+            <div className="sidebar-user">
+                <i className="fas fa-user-circle user-icon"></i>
+
+                <div className="user-details">
+                    <div className="user-name-row">
+                        <div className="sidebar-user-name">
+                            {role === "admin"
+                                ? "Administrator"
+                                : role === "convener"
+                                ? "Programme Convener"
+                                : "Committee Member"}
+                        </div>
+                    </div>
+                </div>
+            </div>
+
             {/* Logout — a button, not a link: it performs an action
                 (discarding the session) rather than navigating to a page. */}
-            <button type="button" className="sidebar-item" onClick={handleLogout}>
+            <button
+                type="button"
+                className="sidebar-item logout-btn"
+                onClick={() => setShowLogoutConfirm(true)}
+            >
                 Logout
             </button>
         </aside>
+
+        {showLogoutConfirm && (
+                <div className="modal-overlay">
+                    <div className="modal-content">
+                        <h3>Confirm Logout</h3>
+
+                        <p>Are you sure you want to log out?</p>
+
+                        <div className="modal-actions">
+                            <button
+                                type="button"
+                                className="btn-cancel"
+                                onClick={() => setShowLogoutConfirm(false)}
+                            >
+                                Cancel
+                            </button>
+
+                            <button
+                                type="button"
+                                className="btn-confirm"
+                                onClick={handleLogout}
+                            >
+                                Logout
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+        </>
     );
 }
+
+
 
 export default Sidebar;

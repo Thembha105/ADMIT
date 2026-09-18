@@ -33,6 +33,7 @@ from app.routers import (
     audit,
     imports,
     stats,
+    committee_votes,   # ADDED
 )
 
 # Initialize FastAPI app
@@ -98,8 +99,12 @@ app.include_router(audit.router)
 # Batch Imports (ASR Data)
 app.include_router(imports.router)
 
-# ADDED: Dashboard Statistics (aggregate counts across applicants/applications/decisions)
+# Dashboard Statistics (aggregate counts across applicants/applications/decisions)
 app.include_router(stats.router)
+
+
+# ADDED: Committee Voting (structured per-member votes, quorum-based outcome)
+app.include_router(committee_votes.router)
 
 # HEALTH CHECK ENDPOINT:
 
@@ -164,3 +169,4 @@ if __name__ == "__main__":
         reload=True,  # Hot reload for development
         log_level="info",
     )
+    

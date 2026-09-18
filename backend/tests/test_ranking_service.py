@@ -1,0 +1,296 @@
+"""
+tests/test_ranking_service.py
+
+Tests for ranking_service — the accept/reject/borderline classification that
+every admission decision (automated or committee) is ultimately built on.
+
+Despite being exercised indirectly by test_criteria_service.py and
+test_committee_vote_service.py (both call decision_service.record_decision
+directly, bypassing classification), classify_applicant() itself had no
+dedicated tests until this file — a real gap given it's the single function
+most decisions trace back to.
+"""
+
+import pytest
+
+from app.models import ApplicantPathway, MarkStatus
+from app.services import ranking_service, criteria_service
+
+
+# ══════════════════════════════════════════════════════════════════
+# classify_applicant — the three real outcomes
+# ══════════════════════════════════════════════════════════════════
+
+def test_average_above_accept_threshold_classifies_accept(
+    db, program, admin_user, make_applicant, make_mark
+):
+    criteria = criteria_service.create_criteria(
+        db, program_id=program.id, source=ApplicantPathway.CSC05,
+        threshold_accept=75.0, threshold_reject=60.0,
+        weighting_rules=None, created_by=admin_user.id,
+    )
+    applicant = make_applicant("RANK001", source=ApplicantPathway.CSC05)
+    make_mark(applicant, 80.0)
+
+    result = ranking_service.classify_applicant(db, applicant.id, program.id, criteria=criteria)
+
+    assert result == "accept"
+
+
+def test_average_at_exactly_accept_threshold_classifies_accept(
+    db, program, admin_user, make_applicant, make_mark
+):
+    """Boundary case: >= accept, not strictly greater — exactly on the line counts."""
+    criteria = criteria_service.create_criteria(
+        db, program_id=program.id, source=ApplicantPathway.CSC05,
+        threshold_accept=75.0, threshold_reject=60.0,
+        weighting_rules=None, created_by=admin_user.id,
+    )
+    applicant = make_applicant("RANK002", source=ApplicantPathway.CSC05)
+    make_mark(applicant, 75.0)
+
+    assert ranking_service.classify_applicant(db, applicant.id, program.id, criteria=criteria) == "accept"
+
+
+def test_average_below_reject_threshold_classifies_reject(
+    db, program, admin_user, make_applicant, make_mark
+):
+    criteria = criteria_service.create_criteria(
+        db, program_id=program.id, source=ApplicantPathway.CSC05,
+        threshold_accept=75.0, threshold_reject=60.0,
+        weighting_rules=None, created_by=admin_user.id,
+    )
+    applicant = make_applicant("RANK003", source=ApplicantPathway.CSC05)
+    make_mark(applicant, 45.0)
+
+    assert ranking_service.classify_applicant(db, applicant.id, program.id, criteria=criteria) == "reject"
+
+
+def test_average_at_exactly_reject_threshold_classifies_reject(
+    db, program, admin_user, make_applicant, make_mark
+):
+    """Boundary case: <= reject, exactly on the line counts as reject, not borderline."""
+    criteria = criteria_service.create_criteria(
+        db, program_id=program.id, source=ApplicantPathway.CSC05,
+        threshold_accept=75.0, threshold_reject=60.0,
+        weighting_rules=None, created_by=admin_user.id,
+    )
+    applicant = make_applicant("RANK004", source=ApplicantPathway.CSC05)
+    make_mark(applicant, 60.0)
+
+    assert ranking_service.classify_applicant(db, applicant.id, program.id, criteria=criteria) == "reject"
+
+
+def test_average_between_thresholds_classifies_borderline(
+    db, program, admin_user, make_applicant, make_mark
+):
+    """The whole reason committee review exists — the gap between the two thresholds."""
+    criteria = criteria_service.create_criteria(
+        db, program_id=program.id, source=ApplicantPathway.CSC05,
+        threshold_accept=75.0, threshold_reject=60.0,
+        weighting_rules=None, created_by=admin_user.id,
+    )
+    applicant = make_applicant("RANK005", source=ApplicantPathway.CSC05)
+    make_mark(applicant, 67.0)
+
+    assert ranking_service.classify_applicant(db, applicant.id, program.id, criteria=criteria) == "borderline"
+
+
+# ══════════════════════════════════════════════════════════════════
+# classify_applicant — the two non-outcomes
+# ══════════════════════════════════════════════════════════════════
+
+def test_no_criteria_returns_no_criteria(db, program, make_applicant):
+    """A pathway with no criteria set yet must not crash — it's a normal state."""
+    applicant = make_applicant("RANK006", source=ApplicantPathway.CSC06)
+    # No criteria created for program/CSC06 at all.
+    assert ranking_service.classify_applicant(db, applicant.id, program.id, criteria=None) == "no_criteria"
+
+
+def test_no_verified_marks_returns_no_verified_marks(
+    db, program, admin_user, make_applicant, make_mark
+):
+    """
+    Distinct from "reject" — an applicant with no verified marks hasn't
+    failed, they simply haven't been evaluated yet. Conflating the two would
+    auto-reject applicants awaiting mark verification.
+    """
+    criteria = criteria_service.create_criteria(
+        db, program_id=program.id, source=ApplicantPathway.CSC05,
+        threshold_accept=75.0, threshold_reject=60.0,
+        weighting_rules=None, created_by=admin_user.id,
+    )
+    applicant = make_applicant("RANK007", source=ApplicantPathway.CSC05)
+    make_mark(applicant, 80.0, status=MarkStatus.PENDING_VERIFICATION)
+
+    result = ranking_service.classify_applicant(db, applicant.id, program.id, criteria=criteria)
+
+    assert result == "no_verified_marks"
+
+
+# ══════════════════════════════════════════════════════════════════
+# The "unset" sentinel — precomputed_average
+# ══════════════════════════════════════════════════════════════════
+
+def test_precomputed_average_is_used_instead_of_recalculating(
+    db, program, admin_user, make_applicant, make_mark
+):
+    """
+    Passing a precomputed average must be trusted, not silently ignored in
+    favour of a fresh calculation — this is what lets rank_applicants avoid
+    querying marks twice per applicant.
+    """
+    criteria = criteria_service.create_criteria(
+        db, program_id=program.id, source=ApplicantPathway.CSC05,
+        threshold_accept=75.0, threshold_reject=60.0,
+        weighting_rules=None, created_by=admin_user.id,
+    )
+    applicant = make_applicant("RANK008", source=ApplicantPathway.CSC05)
+    make_mark(applicant, 40.0)  # real marks say reject...
+
+    # ...but a precomputed average of 90 is passed in and must be trusted.
+    result = ranking_service.classify_applicant(
+        db, applicant.id, program.id, precomputed_average=90.0, criteria=criteria,
+    )
+
+    assert result == "accept"
+
+
+def test_precomputed_none_is_distinct_from_unset(
+    db, program, admin_user, make_applicant
+):
+    """
+    The whole reason "unset" exists as a sentinel rather than defaulting to
+    None: None is a legitimate answer ("no verified marks"), so it must be
+    distinguishable from "the caller didn't provide one at all".
+    """
+    criteria = criteria_service.create_criteria(
+        db, program_id=program.id, source=ApplicantPathway.CSC05,
+        threshold_accept=75.0, threshold_reject=60.0,
+        weighting_rules=None, created_by=admin_user.id,
+    )
+    applicant = make_applicant("RANK009", source=ApplicantPathway.CSC05)
+    # No marks at all — but precomputed_average=None is explicitly passed,
+    # not the default "unset", so calculate_average must NOT be re-triggered.
+
+    result = ranking_service.classify_applicant(
+        db, applicant.id, program.id, precomputed_average=None, criteria=criteria,
+    )
+
+    assert result == "no_verified_marks"
+
+
+# ══════════════════════════════════════════════════════════════════
+# classify_applicant — the criteria=None fallback path
+# ══════════════════════════════════════════════════════════════════
+
+def test_no_criteria_argument_looks_up_by_applicants_own_pathway(
+    db, program, admin_user, make_applicant, make_mark
+):
+    """
+    When criteria isn't passed in, the function must resolve it itself using
+    the APPLICANT'S OWN pathway — not the caller's assumption of one. Set
+    deliberately different CSC05/CSC06 thresholds and confirm a CSC06
+    applicant is judged by CSC06's numbers even though no criteria object
+    was handed in.
+    """
+    criteria_service.create_criteria(
+        db, program_id=program.id, source=ApplicantPathway.CSC05,
+        threshold_accept=90.0, threshold_reject=80.0,  # very strict
+        weighting_rules=None, created_by=admin_user.id,
+    )
+    criteria_service.create_criteria(
+        db, program_id=program.id, source=ApplicantPathway.CSC06,
+        threshold_accept=50.0, threshold_reject=30.0,  # lenient
+        weighting_rules=None, created_by=admin_user.id,
+    )
+    applicant = make_applicant("RANK010", source=ApplicantPathway.CSC06)
+    make_mark(applicant, 60.0)  # rejects under CSC05's rules, accepts under CSC06's
+
+    result = ranking_service.classify_applicant(db, applicant.id, program.id)  # criteria omitted
+
+    assert result == "accept"  # correctly used CSC06's lenient thresholds
+
+
+# ══════════════════════════════════════════════════════════════════
+# rank_applicants — ordering and mixed-pathway correctness
+# ══════════════════════════════════════════════════════════════════
+
+def test_rank_applicants_orders_by_average_descending(
+    db, program, admin_user, make_applicant, make_mark
+):
+    criteria_service.create_criteria(
+        db, program_id=program.id, source=ApplicantPathway.CSC05,
+        threshold_accept=75.0, threshold_reject=60.0,
+        weighting_rules=None, created_by=admin_user.id,
+    )
+    a1 = make_applicant("RANK011", source=ApplicantPathway.CSC05)
+    a2 = make_applicant("RANK012", source=ApplicantPathway.CSC05)
+    a3 = make_applicant("RANK013", source=ApplicantPathway.CSC05)
+    make_mark(a1, 50.0)
+    make_mark(a2, 90.0)
+    make_mark(a3, 70.0)
+
+    ranked = ranking_service.rank_applicants(db, program.id, [a1.id, a2.id, a3.id])
+
+    assert [r["applicant_id"] for r in ranked] == [a2.id, a3.id, a1.id]
+
+
+def test_rank_applicants_sorts_no_marks_last_regardless_of_direction(
+    db, program, admin_user, make_applicant, make_mark
+):
+    """
+    An applicant with no verified marks isn't "worse than zero" — they're
+    unranked. Must sort last, not first (which a naive descending sort on
+    None would do by accident in some comparison schemes).
+    """
+    criteria_service.create_criteria(
+        db, program_id=program.id, source=ApplicantPathway.CSC05,
+        threshold_accept=75.0, threshold_reject=60.0,
+        weighting_rules=None, created_by=admin_user.id,
+    )
+    a1 = make_applicant("RANK014", source=ApplicantPathway.CSC05)
+    a2 = make_applicant("RANK015", source=ApplicantPathway.CSC05)  # no marks at all
+    make_mark(a1, 50.0)
+
+    ranked = ranking_service.rank_applicants(db, program.id, [a1.id, a2.id])
+
+    assert ranked[-1]["applicant_id"] == a2.id
+    assert ranked[-1]["average"] is None
+
+
+def test_rank_applicants_uses_each_applicants_own_pathway_criteria(
+    db, program, admin_user, make_applicant, make_mark
+):
+    """
+    The scenario rank_applicants was specifically restructured for during
+    Change B (see MANUAL_TESTING_LOG.md Test 16): a mixed CSC05/CSC06 cohort
+    ranked together must classify each applicant against THEIR OWN
+    pathway's criteria, not a single shared set.
+    """
+    criteria_service.create_criteria(
+        db, program_id=program.id, source=ApplicantPathway.CSC05,
+        threshold_accept=90.0, threshold_reject=80.0,
+        weighting_rules=None, created_by=admin_user.id,
+    )
+    criteria_service.create_criteria(
+        db, program_id=program.id, source=ApplicantPathway.CSC06,
+        threshold_accept=50.0, threshold_reject=30.0,
+        weighting_rules=None, created_by=admin_user.id,
+    )
+    csc05_applicant = make_applicant("RANK016", source=ApplicantPathway.CSC05)
+    csc06_applicant = make_applicant("RANK017", source=ApplicantPathway.CSC06)
+    make_mark(csc05_applicant, 60.0)  # rejects under CSC05's strict rules
+    make_mark(csc06_applicant, 60.0)  # SAME average, accepts under CSC06's lenient rules
+
+    ranked = ranking_service.rank_applicants(
+        db, program.id, [csc05_applicant.id, csc06_applicant.id],
+    )
+
+    by_id = {r["applicant_id"]: r for r in ranked}
+    assert by_id[csc05_applicant.id]["classification"] == "reject"
+    assert by_id[csc06_applicant.id]["classification"] == "accept"
+
+
+def test_rank_applicants_with_empty_list_returns_empty(db, program):
+    assert ranking_service.rank_applicants(db, program.id, []) == []

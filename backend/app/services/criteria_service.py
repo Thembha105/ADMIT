@@ -226,9 +226,18 @@ def recalculate_all_decisions(db, program_id: int, source: ApplicantPathway,
             continue  # no_criteria / no_verified_marks — nothing to record yet
 
         latest = decision_service.get_latest_decision(db, application.id)
+
+        # ADDED: never overturn a human decision. Recalculation exists to
+        # re-apply automated classification after a threshold change — it
+        # must not silently supersede a completed committee vote or a
+        # convener's direct decision, both of which are authoritative.
+        # Without this, changing any threshold would quietly revert every
+        # human decision on that pathway back to an automated one.
+        if latest is not None and latest.decision_type in ("committee_vote", "convener_decision"):
+            continue
+
         if latest is not None and latest.decision_status == new_status:
             continue  # unchanged — don't add a redundant decision row
-
         decision = decision_service.record_decision(
             db, application.id, new_status, "automated",
             f"recalculated after criteria change (classification: {classification})",

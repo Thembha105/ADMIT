@@ -106,7 +106,7 @@ function Dashboard({ role }: DashboardProps) {
     <div className="app">
       <Sidebar role={role} active="dashboard" />
 
-      <main className="Main">
+      <main className="main">
         <h1>Dashboard</h1>
 
         {/* CHANGED: subtitle now names the real programme the numbers belong

@@ -2,6 +2,10 @@ import { useState } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import type { Role } from "../types";
 import "../index.css";
+// MERGED: the confirmation dialog is kept, but logout has to actually discard
+// the session — confirming and then only navigating away left the JWT in
+// localStorage, so Back (or typing /dashboard) walked straight back in.
+import { logout } from "../api/client";
 
 interface SidebarProps {
     role: Role;
@@ -11,16 +15,23 @@ interface SidebarProps {
 function Sidebar({ role, active }: SidebarProps) {
     const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
     const navigate = useNavigate();
-    
+
     // Helper for link styling
     function linkClass(name: string): string {
         return active === name ? "sidebar-item active" : "sidebar-item";
     }
 
-    const handleLogout = () => {
+    // MERGED: confirm-then-logout.
+    //
+    // The dialog closes, the session is genuinely discarded (logout() clears
+    // the token AND the stored role), and the login screen REPLACES the page
+    // being left rather than stacking on top of it — so the browser Back
+    // button can't return to it.
+    function handleLogout() {
         setShowLogoutConfirm(false);
-        navigate("/");
-    };
+        logout();
+        navigate("/", { replace: true });
+    }
 
     return (
         <>
@@ -63,26 +74,26 @@ function Sidebar({ role, active }: SidebarProps) {
 
                 <div className="user-details">
                     <div className="user-name-row">
-                        {/*<i className="fas user-role-icon"></i>*/}
-                            <div className="sidebar-user-name">
-                                {role === "admin"
-                                    ? "Administrator"
-                                    : role === "convener"
-                                    ? "Programme Convener"
-                                    : "Committee Member"}
-                            </div>
-                        </div>    
+                        <div className="sidebar-user-name">
+                            {role === "admin"
+                                ? "Administrator"
+                                : role === "convener"
+                                ? "Programme Convener"
+                                : "Committee Member"}
+                        </div>
+                    </div>
                 </div>
             </div>
 
-            {/* Logout */}
+            {/* Logout — a button, not a link: it performs an action
+                (discarding the session) rather than navigating to a page. */}
             <button
-                    type="button"
-                    className="sidebar-item logout-btn"
-                    onClick={() => setShowLogoutConfirm(true)}
-                >
-                    Logout
-                </button>
+                type="button"
+                className="sidebar-item logout-btn"
+                onClick={() => setShowLogoutConfirm(true)}
+            >
+                Logout
+            </button>
         </aside>
 
         {showLogoutConfirm && (

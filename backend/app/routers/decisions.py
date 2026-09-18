@@ -9,6 +9,7 @@ Requires: decision_service with read/write/export functions.
 """
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -213,6 +214,52 @@ def export_decisions(
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Export failed: {str(e)}")
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# EXPORT - Download the decisions export as an actual .xlsx file
+# ════════════════════════════════════════════════════════════════════════════
+
+@router.get("/export/{program_id}/download")
+def download_decision_export(
+    program_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(require_permission("export_decisions")),
+):
+    """
+    ADDED: streams the Decisions-<program_code>-<date>.xlsx file to the browser
+    as a real download — what the Decisions page's "Download" button calls, as
+    distinct from POST /export/{program_id} above, which generates the file and
+    marks the decisions exported.
+
+    Serves the file the export run already wrote to disk when it's there, and
+    only rebuilds the workbook when it isn't (e.g. someone hits this endpoint
+    without running an export first). Rebuilding every time meant a download
+    repeated the entire export — same queries, same workbook — which is why it
+    used to take as long as generating it.
+
+    Requires: Admin or Convener role (same as the export above).
+    """
+    import os
+
+    try:
+        file_path = decision_service.get_export_file_path(db, program_id)
+        if os.path.exists(file_path):
+            return FileResponse(
+                file_path,
+                media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                filename=os.path.basename(file_path),
+            )
+
+        buffer, filename = decision_service.build_decision_export_workbook(db, program_id)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Download failed: {str(e)}")
+
+    return StreamingResponse(
+        buffer,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 # ════════════════════════════════════════════════════════════════════════════

@@ -156,6 +156,62 @@ def calculate_average(db, applicant_id: int, included_courses: set[str] | None =
         return None
     return sum(m.mark * m.equivalency_adjustment for m in verified) / len(verified)
 
+
+def calculate_averages_bulk(db, applicant_ids: list[int],
+                            included_courses: set[str] | None = None) -> dict[int, float | None]:
+    """
+    ADDED: the same result as calling calculate_average() once per applicant,
+    but in ONE query for the whole set instead of one per applicant.
+
+    Same round-trip reasoning as everywhere else in this module (see
+    MANUAL_TESTING_LOG Test 12): at ~200ms latency, averaging a few hundred
+    applicants one at a time is minutes of pure network waiting on an
+    operation a convener triggers by editing a single threshold. Fetching
+    every relevant verified mark in one IN(...) query and grouping in memory
+    makes it one round-trip regardless of cohort size.
+
+    included_courses is applied with exactly the same rule as
+    calculate_average — _mark_matches_included_courses, matching on course_id
+    OR course_name so external marks aren't silently dropped — and the average
+    is computed in Python rather than as a SQL AVG so the two functions can
+    never drift into two subtly different formulas.
+
+    Returns a dict keyed by applicant_id, with None for any applicant who has
+    no counting marks, matching calculate_average's "None, not 0" rule.
+    """
+    if not applicant_ids:
+        return {}
+
+    unique_ids = list(set(applicant_ids))
+    averages: dict[int, float | None] = {applicant_id: None for applicant_id in unique_ids}
+
+    totals: dict[int, float] = {}
+    counts: dict[int, int] = {}
+
+    # Chunked because some drivers cap bind parameters per statement; a few
+    # large round-trips still beat one round-trip per applicant.
+    CHUNK_SIZE = 500
+    for start in range(0, len(unique_ids), CHUNK_SIZE):
+        chunk = unique_ids[start:start + CHUNK_SIZE]
+        marks = (
+            db.query(Mark)
+            .filter(Mark.applicant_id.in_(chunk), Mark.status == MarkStatus.VERIFIED)
+            .all()
+        )
+        for mark in marks:
+            if included_courses is not None and not _mark_matches_included_courses(mark, included_courses):
+                continue
+            adjustment = mark.equivalency_adjustment if mark.equivalency_adjustment is not None else 1.0
+            totals[mark.applicant_id] = totals.get(mark.applicant_id, 0.0) + mark.mark * adjustment
+            counts[mark.applicant_id] = counts.get(mark.applicant_id, 0) + 1
+
+    for applicant_id, count in counts.items():
+        if count:
+            averages[applicant_id] = totals[applicant_id] / count
+
+    return averages
+
+
 def get_applicant_marks(db, applicant_id: int) -> list[Mark]:
     """
     ALL marks for an applicant regardless of verification status — used by

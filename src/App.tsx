@@ -8,6 +8,7 @@ import ASRImport from "./pages/ASRImport";
 import Decisions from "./pages/Decisions";
 import Criteria from "./pages/Criteria";
 import type { Role } from "./types";
+import { getStoredRole, isLoggedIn } from "./api/client";
 
 interface ProtectedRouteProps {
     role: Role | null;
@@ -16,17 +17,37 @@ interface ProtectedRouteProps {
 }
 
 function ProtectedRoute({ role, allowedRoles, children }: ProtectedRouteProps) {
-    if (!role) {
+    // CHANGED: the guard now asks whether a TOKEN exists, not merely whether
+    // this component still holds a role in memory.
+    //
+    // That in-memory check is what let the browser Back button return to a
+    // page after logging out: logging out didn't reset App's `role` state, so
+    // the guard still saw a role and rendered the page. React Router re-runs
+    // this on every history move, so reading the token here means a
+    // logged-out user is redirected on Back exactly as on a fresh visit —
+    // there is no longer any client state that can disagree with "are we
+    // actually signed in".
+    //
+    // `replace` matters too: it swaps the protected entry out of history
+    // rather than stacking another one, so Back doesn't ping-pong.
+    const signedIn = isLoggedIn();
+    const effectiveRole = (role ?? getStoredRole()) as Role | null;
+
+    if (!signedIn || !effectiveRole) {
         return <Navigate to="/" replace />;
     }
-    if (allowedRoles && !allowedRoles.includes(role)) {
+    if (allowedRoles && !allowedRoles.includes(effectiveRole)) {
         return <Navigate to="/dashboard" replace />;
     }
     return <>{children}</>;
 }
 
 function App() {
-    const [role, setRole] = useState<Role | null>(null);
+    // CHANGED: seeded from storage rather than always starting null, so a
+    // page refresh no longer logs out a user whose token is still valid.
+    const [role, setRole] = useState<Role | null>(
+        () => getStoredRole() as Role | null
+    );
 
     return (
         <Routes>

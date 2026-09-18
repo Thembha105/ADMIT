@@ -8,18 +8,17 @@ Manages admission thresholds per program. Convener-only (enforced by the
 router via user_service.check_permission — this service doesn't check
 permissions itself, matching the pattern where auth is the router's job).
  
-Note: the original doc's example for this service referenced an
-applicant_source parameter on Criteria — that's stale. The settled Criteria
-model has ONE row per program_id (unique constraint), not split by CSC05/
-CSC06 pathway. Built against the real model here, not the doc's example.
- 
+Criteria are per (programme, pathway): CSC05 (internal) and CSC06 (external)
+applicants are held to different standards, so each has its own row and its
+own thresholds. Every function here that reads or writes criteria therefore
+takes a pathway.
+
 audit_service.log_change() signature used throughout:
     log_change(db, table_name, record_id, field_changed, old_value, new_value, changed_by)
 """
- 
-from app.models import Criteria
-from app.services import audit_service
+
 from app.models import Criteria, ApplicantPathway
+from app.services import audit_service
  
  
 def get_criteria(db, program_id: int, source: ApplicantPathway) -> Criteria | None:
@@ -183,8 +182,9 @@ def recalculate_all_decisions(db, program_id: int, source: ApplicantPathway,
     back at module load time would be a circular import. Deferring to call
     time breaks the cycle since by then all modules have finished loading.
     """
-    from app.services import application_service, decision_service, ranking_service
-    from app.models import DecisionStatus, Applicant
+    from datetime import datetime, timezone
+    from app.services import application_service, decision_service, ranking_service, mark_service
+    from app.models import AdmissionDecision, DecisionStatus, Applicant
 
     applications = application_service.list_applications(db, program_id=program_id)
     if not applications:
@@ -204,6 +204,26 @@ def recalculate_all_decisions(db, program_id: int, source: ApplicantPathway,
     if criteria is None:
         return []  # nothing to recalculate against
 
+    # CHANGED: the remaining two per-application queries are now bulk too —
+    # the average and the current decision. With these, plus the pathway map
+    # above, the loop below touches the network zero times, so this whole
+    # function is a handful of round-trips regardless of cohort size rather
+    # than ~3 per applicant (MANUAL_TESTING_LOG Test 12).
+    #
+    # The averages respect this pathway's course-inclusion rule, exactly as
+    # classify_applicant would have done per applicant.
+    included_courses = mark_service.get_included_courses(criteria.weighting_rules)
+    pathway_applicant_ids = [
+        a.applicant_id for a in applications
+        if pathway_by_applicant.get(a.applicant_id) == source
+    ]
+    averages = mark_service.calculate_averages_bulk(
+        db, pathway_applicant_ids, included_courses=included_courses,
+    )
+    latest_by_application = decision_service.get_latest_decisions_bulk(
+        db, [a.id for a in applications],
+    )
+
     updated = []
 
     classification_to_status = {
@@ -211,6 +231,14 @@ def recalculate_all_decisions(db, program_id: int, source: ApplicantPathway,
         "reject": DecisionStatus.REJECTED,
         "borderline": DecisionStatus.UNDER_REVIEW,
     }
+
+    # CHANGED: an application keeps exactly ONE decision row, so a changed
+    # classification overwrites the existing row instead of inserting another.
+    # Re-evaluations used to append, which left a single student with a dozen
+    # rows after a few threshold edits.
+    now = datetime.now(timezone.utc)
+    new_decisions = []
+    audit_entries = []
 
     for application in applications:
         # ADDED: skip applicants on the other pathway — their criteria are
@@ -220,12 +248,13 @@ def recalculate_all_decisions(db, program_id: int, source: ApplicantPathway,
 
         classification = ranking_service.classify_applicant(
             db, application.applicant_id, program_id, criteria=criteria,
+            precomputed_average=averages.get(application.applicant_id),
         )
         new_status = classification_to_status.get(classification)
         if new_status is None:
             continue  # no_criteria / no_verified_marks — nothing to record yet
 
-        latest = decision_service.get_latest_decision(db, application.id)
+        latest = latest_by_application.get(application.id)
 
         # ADDED: never overturn a human decision. Recalculation exists to
         # re-apply automated classification after a threshold change — it
@@ -233,17 +262,64 @@ def recalculate_all_decisions(db, program_id: int, source: ApplicantPathway,
         # convener's direct decision, both of which are authoritative.
         # Without this, changing any threshold would quietly revert every
         # human decision on that pathway back to an automated one.
+        #
+        # This guard matters MORE now that decisions are updated in place:
+        # overwriting a committee vote would destroy it outright, where
+        # appending a row at least left the vote recoverable underneath.
         if latest is not None and latest.decision_type in ("committee_vote", "convener_decision"):
             continue
 
         if latest is not None and latest.decision_status == new_status:
-            continue  # unchanged — don't add a redundant decision row
-        decision = decision_service.record_decision(
-            db, application.id, new_status, "automated",
-            f"recalculated after criteria change (classification: {classification})",
-            None, triggered_by,
-        )
-        updated.append(decision)
+            continue  # unchanged — leave the row (and its export state) alone
+
+        reason = f"recalculated after criteria change (classification: {classification})"
+
+        if latest is None:
+            decision = AdmissionDecision(
+                application_id=application.id,
+                decision_status=new_status,
+                decision_type="automated",
+                decision_reason=reason,
+                condition_text=None,
+                decision_date=now,
+            )
+            db.add(decision)
+            new_decisions.append(decision)
+            continue
+
+        audit_entries.append({
+            "table_name": "AdmissionDecision",
+            "record_id": latest.id,
+            "field_changed": "decision_status",
+            "old_value": latest.decision_status,
+            "new_value": new_status,
+            "changed_by": triggered_by,
+        })
+        latest.decision_status = new_status
+        latest.decision_type = "automated"
+        latest.decision_reason = reason
+        latest.decision_date = now
+        # The exported file no longer reflects this decision, so it must not
+        # keep claiming it was already sent to ASR.
+        latest.exported_at = None
+        updated.append(latest)
+
+    # One flush for the whole batch — the audit entries for newly created
+    # rows need their server-assigned ids, and a single flush assigns them all.
+    if new_decisions:
+        db.flush()
+        audit_entries.extend({
+            "table_name": "AdmissionDecision",
+            "record_id": decision.id,
+            "field_changed": "create",
+            "old_value": None,
+            "new_value": decision.decision_status,
+            "changed_by": triggered_by,
+        } for decision in new_decisions)
+        updated.extend(new_decisions)
+
+    # One statement for every audit entry rather than one insert each.
+    audit_service.log_changes_bulk(db, audit_entries)
 
     return updated
 
@@ -284,13 +360,13 @@ def get_ranking_preview(db, program_id: int, source: ApplicantPathway) -> dict:
     criteria = get_criteria(db, program_id, source)
     included_courses = mark_service.get_included_courses(criteria.weighting_rules) if criteria else None
 
-    averages = [
-        avg for avg in (
-            mark_service.calculate_average(db, aid, included_courses=included_courses)
-            for aid in applicant_ids
-        )
-        if avg is not None
-    ]
+    # CHANGED: was one query per applicant; now a single bulk fetch, still
+    # respecting this pathway's course-inclusion rule. The threshold sweep
+    # below is unchanged.
+    averages_by_applicant = mark_service.calculate_averages_bulk(
+        db, applicant_ids, included_courses=included_courses,
+    )
+    averages = [avg for avg in averages_by_applicant.values() if avg is not None]
 
     if not averages:
         return {
@@ -319,4 +395,70 @@ def get_ranking_preview(db, program_id: int, source: ApplicantPathway) -> dict:
         "average_max": max(averages),
         "applicants_total": len(applicant_ids),
         "thresholds": threshold_rows,
+    }
+
+def get_qualification_summary(db, program_id: int, source: ApplicantPathway) -> dict | None:
+    """
+    ADDED: how many of THIS pathway's applicants qualify to accept, sit
+    borderline, or qualify to reject against the thresholds actually saved
+    right now — the counts shown under "Current Criteria" on the Criteria page.
+
+    Distinct from get_ranking_preview above, which sweeps candidate thresholds
+    a convener hasn't committed to yet; this reports the threshold in effect.
+
+    Scoped to one pathway, like everything else that touches criteria: CSC05
+    and CSC06 have their own thresholds, so a combined count would be
+    meaningless. Averages respect this pathway's course-inclusion rule.
+
+    Returns None when this pathway has no criteria set yet — there is nothing
+    to count an applicant pool against, which the page shows as "not saved
+    yet" rather than as zero qualifying applicants.
+    """
+    from app.services import application_service, mark_service, ranking_service
+    from app.models import Applicant
+
+    criteria = get_criteria(db, program_id, source)
+    if criteria is None:
+        return None
+
+    applications = application_service.list_applications(db, program_id=program_id)
+    all_applicant_ids = [a.applicant_id for a in applications]
+
+    # One bulk query for this pathway's applicants, mirroring the pattern in
+    # recalculate_all_decisions rather than filtering in Python after loading
+    # every applicant row.
+    applicant_ids = []
+    if all_applicant_ids:
+        applicant_ids = [
+            row[0] for row in (
+                db.query(Applicant.id)
+                .filter(Applicant.id.in_(all_applicant_ids), Applicant.source == source)
+                .all()
+            )
+        ]
+
+    included_courses = mark_service.get_included_courses(criteria.weighting_rules)
+    averages = mark_service.calculate_averages_bulk(
+        db, applicant_ids, included_courses=included_courses,
+    )
+
+    counts = {"accept": 0, "borderline": 0, "reject": 0, "no_verified_marks": 0}
+    for applicant_id in applicant_ids:
+        classification = ranking_service.classify_applicant(
+            db, applicant_id, program_id, criteria=criteria,
+            precomputed_average=averages.get(applicant_id),
+        )
+        if classification in counts:
+            counts[classification] += 1
+
+    return {
+        "program_id": program_id,
+        "source": source.value,
+        "threshold_accept": criteria.threshold_accept,
+        "threshold_reject": criteria.threshold_reject,
+        "applicants_total": len(applicant_ids),
+        "accept_count": counts["accept"],
+        "borderline_count": counts["borderline"],
+        "reject_count": counts["reject"],
+        "not_yet_ranked_count": counts["no_verified_marks"],
     }

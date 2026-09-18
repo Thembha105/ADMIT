@@ -51,7 +51,9 @@ def get_votes(
     }
 
 
-@router.post("/application/{application_id}", status_code=status.HTTP_201_CREATED)
+# FIXED: this decorator was duplicated, registering the same route twice and
+# producing a "Duplicate Operation ID cast_vote" warning in the OpenAPI schema
+# (and two identical entries in /api/docs).
 @router.post("/application/{application_id}", status_code=status.HTTP_201_CREATED)
 def cast_vote(
     application_id: int,

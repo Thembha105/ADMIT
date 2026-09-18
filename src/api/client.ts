@@ -12,6 +12,21 @@ const API_BASE_URL =
 
 const TOKEN_KEY = "admit_token";
 
+// ADDED: the signed-in user's role, stored next to the token.
+//
+// The role used to live ONLY in App's React state, which caused two opposite
+// bugs at once: a page refresh wiped it and bounced an authenticated user back
+// to the login screen, while a logout left it set so the app still believed
+// someone was signed in. Keeping it beside the token means both survive a
+// refresh and both are cleared by the same call.
+//
+// This is display/routing convenience only. It is NOT a security boundary —
+// anyone can edit localStorage. Every endpoint re-derives the real role from
+// the JWT server-side (dependencies.get_current_user -> require_permission),
+// so tampering with this value changes what the UI offers, never what the API
+// allows.
+const ROLE_KEY = "admit_role";
+
 export function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
 }
@@ -20,8 +35,20 @@ export function setToken(token: string): void {
   localStorage.setItem(TOKEN_KEY, token);
 }
 
+export function getStoredRole(): string | null {
+  return localStorage.getItem(ROLE_KEY);
+}
+
+export function setStoredRole(role: string): void {
+  localStorage.setItem(ROLE_KEY, role);
+}
+
 export function clearToken(): void {
+  // CHANGED: clears the role too. Every path that drops the token — logout,
+  // and the 401 handler below — must drop the role with it, or the app is
+  // left in the contradictory state of "no credentials, but still signed in".
   localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(ROLE_KEY);
 }
 
 export function isLoggedIn(): boolean {
@@ -141,6 +168,51 @@ export async function apiUpload<T>(
   return response.json() as Promise<T>;
 }
 
+// ── File download helper (e.g. the Decisions .xlsx export) ────────
+//
+// Separate from apiFetch because a download's response body is binary
+// (an .xlsx file), not JSON — apiFetch always tries to JSON.parse the body,
+// which would throw on a real file. Returns the raw Blob plus whatever
+// filename the backend suggested via Content-Disposition, so the caller can
+// trigger a real browser "Save As" for it.
+
+export async function apiDownload(
+  path: string
+): Promise<{ blob: Blob; filename: string }> {
+  const token = getToken();
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    method: "GET",
+    headers,
+  });
+
+  if (response.status === 401) {
+    clearToken();
+  }
+
+  if (!response.ok) {
+    let message = `Download failed with status ${response.status}`;
+    try {
+      const errorBody = await response.json();
+      message = errorBody.detail || message;
+    } catch {
+      // response wasn't JSON — fall back to the generic message above
+    }
+    throw new ApiError(response.status, message);
+  }
+
+  const disposition = response.headers.get("Content-Disposition") || "";
+  const match = disposition.match(/filename="?([^"; ]+)"?/);
+  const filename = match ? match[1] : "download.xlsx";
+
+  const blob = await response.blob();
+  return { blob, filename };
+}
+
 // ── Auth-specific helpers ───────────────────────────────────────
 //
 // These match the shapes of LoginRequest / TokenResponse in
@@ -167,9 +239,12 @@ export async function login(
     skipAuth: true,
   });
   setToken(result.access_token);
+  // ADDED: persist the role so a refresh doesn't drop the user back to login.
+  setStoredRole(result.role);
   return result;
 }
 
 export function logout(): void {
+  // clearToken() removes the role as well — see its comment above.
   clearToken();
 }

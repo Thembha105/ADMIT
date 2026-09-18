@@ -1,7 +1,23 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import "../index.css";
 import Sidebar from "../components/Sidebar";
 import type { Role } from "../types";
+// ADDED: the shared API client — needed to make the export/download buttons
+// below actually call the backend instead of just alert()-ing.
+import { apiDownload, apiFetch, ApiError } from "../api/client";
+
+// ADDED: shape of GET /programs/, matching Applicants.tsx's Program type —
+// only field needed here is the id, to know which program to export.
+interface Program {
+  id: number;
+}
+
+// ADDED: shape of the JSON POST /api/decisions/export/{program_id} returns.
+interface ExportResult {
+  exported_count: number;
+  file_path: string;
+  message: string;
+}
 
 // Decision type
 type Decision = {
@@ -79,6 +95,40 @@ function Decisions({ role }: DecisionsProps) {
     const [showFilter, setShowFilter] = useState(true);
     const [showExport, setShowExport] = useState(false);
 
+    // ADDED: real program id (needed to call the export/download endpoints),
+    // and the real export result/error/loading state for the export flow —
+    // the table above stays on its existing mock data, only the export
+    // button and the download button now talk to the backend.
+    const [programId, setProgramId] = useState<number | null>(null);
+    const [exportResult, setExportResult] = useState<ExportResult | null>(null);
+    const [exportError, setExportError] = useState("");
+    const [exporting, setExporting] = useState(false);
+    const [downloading, setDownloading] = useState(false);
+
+    // ADDED: fetch the programme id on mount, same approach Applicants.tsx
+    // uses — the export endpoints are scoped per programme.
+    useEffect(() => {
+        let cancelled = false;
+
+        async function loadProgram() {
+            try {
+                const programs = await apiFetch<Program[]>("/programs/");
+                if (cancelled) return;
+                if (programs.length > 0) {
+                    setProgramId(programs[0].id);
+                }
+            } catch {
+                // Export simply stays unavailable (handleExport below checks
+                // programId) — the mock table above doesn't depend on this.
+            }
+        }
+
+        loadProgram();
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
     // Toggle decision filter
     function toggleFilter(status: string) {
         setActiveDecisions((currentDecisions) => {
@@ -144,13 +194,70 @@ function Decisions({ role }: DecisionsProps) {
         sortDesc
     ]);
 
-    // Handle export - only admin can do it
-    function handleExport() {
+    // CHANGED: handleExport now actually calls the backend export endpoint
+    // (POST /api/decisions/export/{program_id}) instead of just flipping to
+    // the export view with no real data behind it.
+    async function handleExport() {
         if (!canExport) {
             alert("You don't have permission to export decisions.");
             return;
         }
-        setShowExport(true);
+        if (programId === null) {
+            setExportError("No programme found to export.");
+            return;
+        }
+
+        setExporting(true);
+        setExportError("");
+        try {
+            const result = await apiFetch<ExportResult>(
+                `/decisions/export/${programId}`,
+                { method: "POST" }
+            );
+            setExportResult(result);
+            setShowExport(true);
+        } catch (err) {
+            setExportError(
+                err instanceof ApiError
+                    ? err.message
+                    : "Could not export decisions. Is the backend running?"
+            );
+        } finally {
+            setExporting(false);
+        }
+    }
+
+    // ADDED: handleDownload calls the real download endpoint (GET
+    // /api/decisions/export/{program_id}/download), gets the actual .xlsx
+    // bytes back, and triggers a real browser file save — replacing the old
+    // `alert("Downloading ...")` placeholder. The backend serves the file the
+    // export above already wrote, so this is a straight file transfer rather
+    // than a second full rebuild of the same workbook.
+    async function handleDownload() {
+        if (programId === null) return;
+
+        setDownloading(true);
+        try {
+            const { blob, filename } = await apiDownload(
+                `/decisions/export/${programId}/download`
+            );
+            const url = window.URL.createObjectURL(blob);
+            const link = document.createElement("a");
+            link.href = url;
+            link.download = filename;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            window.URL.revokeObjectURL(url);
+        } catch (err) {
+            alert(
+                err instanceof ApiError
+                    ? err.message
+                    : "Could not download the export file."
+            );
+        } finally {
+            setDownloading(false);
+        }
     }
 
     return (
@@ -363,13 +470,22 @@ function Decisions({ role }: DecisionsProps) {
                         {/* Export button - only show for admin */}
                         <div className="export-button-container">
                             {canExport ? (
-                                <button
-                                    type="button"
-                                    className="btn-primary"
-                                    onClick={handleExport}
-                                >
-                                    Generate Decision Export
-                                </button>
+                                <>
+                                    <button
+                                        type="button"
+                                        className="btn-primary"
+                                        onClick={handleExport}
+                                        disabled={exporting}
+                                    >
+                                        {exporting
+                                            ? "Generating export..."
+                                            : "Generate Decision Export"}
+                                    </button>
+                                    {/* ADDED: real error surface for a failed export call */}
+                                    {exportError && (
+                                        <p className="error-message">{exportError}</p>
+                                    )}
+                                </>
                             ) : (
                                 <p className="permission-info">
                                     Only admin can export decisions.
@@ -390,8 +506,10 @@ function Decisions({ role }: DecisionsProps) {
 
                         <div className="export-results-container">
                             <div className="export-results">
+                                {/* CHANGED: real exported_count from the backend, not
+                                    the mock table's filtered length. */}
                                 <p className="export-count">
-                                    {results.length} updated decisions found.
+                                    {exportResult?.exported_count ?? 0} decisions exported.
                                 </p>
 
                                 <div className="export-file">
@@ -400,14 +518,15 @@ function Decisions({ role }: DecisionsProps) {
                                     </p>
                                 </div>
 
+                                {/* CHANGED: now downloads the real .xlsx file from the
+                                    backend instead of just alert()-ing. */}
                                 <button
                                     type="button"
                                     className="btn-primary"
-                                    onClick={() =>
-                                        alert(`Downloading Decisions-${new Date().toISOString().split('T')[0]}.xlsx`)
-                                    }
+                                    onClick={handleDownload}
+                                    disabled={downloading}
                                 >
-                                    Download
+                                    {downloading ? "Downloading..." : "Download"}
                                 </button>
                             </div>
 

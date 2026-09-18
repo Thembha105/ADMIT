@@ -22,6 +22,20 @@ interface Program {
   code: string;
 }
 
+// ADDED: matches GET /api/criteria/{program_id}/{source}/qualification-summary —
+// how many of THIS pathway's applicants fall each side of the thresholds that
+// are actually saved right now.
+interface QualificationSummary {
+  source: string;
+  threshold_accept: number;
+  threshold_reject: number;
+  applicants_total: number;
+  accept_count: number;
+  borderline_count: number;
+  reject_count: number;
+  not_yet_ranked_count: number;
+}
+
 interface CriteriaProps {
   role: Role;
 }
@@ -56,12 +70,38 @@ function Criteria({ role }: CriteriaProps) {
     csc06: { accept: "", reject: "" },
   });
 
+  // ADDED: per-pathway qualifying counts, fetched alongside the criteria and
+  // refreshed after every successful save so the numbers always reflect the
+  // thresholds currently stored, not the ones being typed.
+  const [summaries, setSummaries] = useState<Record<string, QualificationSummary | null>>({
+    csc05: null,
+    csc06: null,
+  });
+
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveMessage, setSaveMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
   // Which pathway is mid-save, so only that button shows "Saving..." — not both.
   const [saving, setSaving] = useState<string | null>(null);
+
+  // ADDED: fetches one pathway's qualifying counts. A 404 means that pathway
+  // has no criteria saved yet, which is a normal state (the card shows the
+  // "not set" message instead), so it clears the counts rather than erroring.
+  async function refreshSummary(id: number, pathway: string) {
+    try {
+      const summary = await apiFetch<QualificationSummary>(
+        `/criteria/${id}/${pathway}/qualification-summary`
+      );
+      setSummaries((current) => ({ ...current, [pathway]: summary }));
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        setSummaries((current) => ({ ...current, [pathway]: null }));
+        return;
+      }
+      throw err;
+    }
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -99,6 +139,11 @@ function Criteria({ role }: CriteriaProps) {
         }
         setCriteriaRows(byPathway);
         setDrafts(draftValues);
+
+        // Counts only exist for pathways that actually have criteria saved.
+        await Promise.all(
+          rows.map((row) => refreshSummary(firstProgramId, row.source))
+        );
       } catch (err) {
         if (cancelled) return;
         setLoadError(
@@ -186,6 +231,10 @@ function Criteria({ role }: CriteriaProps) {
       }
 
       setCriteriaRows((current) => ({ ...current, [pathway]: updated }));
+      // ADDED: the save just re-evaluated this pathway on the backend, so the
+      // qualifying counts below are now stale — refetch them for this pathway
+      // only (the other pathway's applicants were deliberately untouched).
+      await refreshSummary(programId, pathway);
       // CHANGED: mentions recalculation explicitly. A threshold change
       // genuinely re-evaluates every application on this pathway on the
       // backend (criteria_service.recalculate_all_decisions) — the old
@@ -216,31 +265,25 @@ function Criteria({ role }: CriteriaProps) {
 
   if (!isViewer) {
     return (
-        <div className="app">
-            <Sidebar role={role} active="criteria" />
-            <main className="main">
-                <div className="page-header">
-                    <p className="page-subheader">Honours Admissions</p>
-                    <h1>Admissions Criteria</h1>
-                </div>
-
-                {/* Status messages */}
-                {saveMessage && <div className="success-message">{saveMessage}</div>}
-                {errorMessage && <div className="error-message">{errorMessage}</div>}
-
-                {/* Criteria sections */}
-                <div className="criteria-container-programs">
-                    {renderProgramCriteria("CSC05", "CS05 - Internal Students")}
-                    {renderProgramCriteria("CSC06", "CS06 - External Students")}
-                </div>
-            </main>
-        </div>
+      <div className="app">
+        <Sidebar role={role} active="criteria" />
+        <main className="main">
+          <div className="page-header">
+            <p className="page-subheader">Honours Admissions</p>
+            <h1>Admissions Criteria</h1>
+          </div>
+          <div className="permission-denied">
+            <p>You don't have permission to view admissions criteria.</p>
+          </div>
+        </main>
+      </div>
     );
   }
 
   const renderPathwayCard = (pathway: "csc05" | "csc06", title: string) => {
     const existing = criteriaRows[pathway];
     const draft = drafts[pathway];
+    const summary = summaries[pathway];
 
     return (
       <div className="program-criteria-card" key={pathway}>
@@ -258,6 +301,39 @@ function Criteria({ role }: CriteriaProps) {
                 <label>Reject Threshold:</label>
                 <p className="threshold-value">{existing.threshold_reject}%</p>
               </div>
+
+              {/* ADDED: how many of THIS pathway's applicants actually fall
+                  each side of the thresholds above, as they stand now. */}
+              {summary && (
+                <>
+                  <div className="threshold-item">
+                    <label>Qualify to Accept:</label>
+                    <p className="threshold-value">
+                      {summary.accept_count} of {summary.applicants_total} applicants
+                    </p>
+                  </div>
+                  <div className="threshold-item">
+                    <label>Borderline (committee review):</label>
+                    <p className="threshold-value">
+                      {summary.borderline_count} of {summary.applicants_total} applicants
+                    </p>
+                  </div>
+                  <div className="threshold-item">
+                    <label>Qualify to Reject:</label>
+                    <p className="threshold-value">
+                      {summary.reject_count} of {summary.applicants_total} applicants
+                    </p>
+                  </div>
+                  {summary.not_yet_ranked_count > 0 && (
+                    <div className="threshold-item">
+                      <label>Not yet rankable (no verified marks):</label>
+                      <p className="threshold-value">
+                        {summary.not_yet_ranked_count} of {summary.applicants_total} applicants
+                      </p>
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           ) : (
             // ADDED: a pathway with no criteria yet is a real, valid state
@@ -320,7 +396,7 @@ function Criteria({ role }: CriteriaProps) {
   return (
     <div className="app">
       <Sidebar role={role} active="criteria" />
-      <main className="Main">
+      <main className="main">
         <div className="page-header">
           <p className="page-subheader">Honours Admissions</p>
           <h1>Admissions Criteria</h1>

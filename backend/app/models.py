@@ -325,6 +325,15 @@ class AdmissionDecision(Base):
     # Relationships
     application = relationship("Application", back_populates="decisions")
 
+    # CHANGED: an application keeps exactly ONE decision row, updated in
+    # place. It used to accumulate a new row per re-evaluation, so a few
+    # threshold edits left a single student with a dozen rows. This
+    # constraint is the backstop that stops that coming back.
+    __table_args__ = (
+        UniqueConstraint("application_id", name="uq_decision_per_application"),
+    )
+
+
 class CommitteeVote(Base):
     """
     ADDED: one committee member's vote on one application.

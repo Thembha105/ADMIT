@@ -10,6 +10,8 @@ Note: import_service has its own _get_or_create_application() helper —
 same known overlap flagged in applicant_service/mark_service, not resolved here.
 """
  
+from sqlalchemy.orm import joinedload, selectinload
+
 from app.models import Application, Applicant, ApplicationStatus
 from app.services import audit_service
  
@@ -61,8 +63,17 @@ def export_decision_list(db, program_id: int) -> list[dict]:
     """
     applications = (
         db.query(Application)
+        # CHANGED (performance only — the exported rows are identical): the
+        # join matched rows but did NOT load the related objects, so every
+        # `application.applicant` and `application.decisions` access in the
+        # loop below fired its own lazy-load query. At ~200ms latency that
+        # made "Generate Decision Export" take minutes; these two options
+        # fetch both up front so the loop never touches the network.
+        .options(
+            joinedload(Application.applicant),
+            selectinload(Application.decisions),
+        )
         .filter_by(program_id=program_id)
-        .join(Applicant, Application.applicant_id == Applicant.id)
         .all()
     )
  

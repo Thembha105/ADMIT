@@ -26,23 +26,99 @@ def record_decision(
     created_by: int,
 ) -> AdmissionDecision:
     """
-    Records a new decision for an application. decision_reason is where a
-    committee vote summary lives as free text (e.g. "2-1 majority to accept")
-    — per the settled committee-voting scope decision, there's no structured
-    per-member vote data, just this field.
+    Records the decision for an application. decision_reason is where a
+    committee vote summary lives as free text (e.g. "2-1 majority to accept").
+
+    CHANGED: an application now keeps exactly ONE decision row, updated in
+    place, instead of accumulating a row per re-evaluation. Before this, a few
+    threshold changes left a single student with a dozen rows, and the unique
+    constraint on application_id now enforces the one-row rule at the database
+    level — so inserting a second here would fail rather than duplicate.
+
+    The transition is not lost: every changed field is written to the audit
+    log with its old and new value, so "this was accepted last week and is
+    rejected now" stays answerable from AuditLog even though the decisions
+    table only carries current state.
+
+    exported_at is cleared whenever the status changes — the decision that was
+    exported to ASR is no longer the decision this row holds, so keeping the
+    old timestamp would claim the new status had already been sent.
     """
-    decision = AdmissionDecision(
-        application_id=application_id,
-        decision_status=decision_status,
-        decision_type=decision_type,
-        decision_reason=decision_reason,
-        condition_text=condition_text,
-        decision_date=datetime.now(timezone.utc),
-    )
-    db.add(decision)
-    db.flush()
-    audit_service.log_change(db, "AdmissionDecision", decision.id, "create", None, decision_status, created_by)
+    decision = get_latest_decision(db, application_id)
+
+    if decision is None:
+        decision = AdmissionDecision(
+            application_id=application_id,
+            decision_status=decision_status,
+            decision_type=decision_type,
+            decision_reason=decision_reason,
+            condition_text=condition_text,
+            decision_date=datetime.now(timezone.utc),
+        )
+        db.add(decision)
+        db.flush()
+        audit_service.log_change(
+            db, "AdmissionDecision", decision.id, "create", None, decision_status, created_by,
+        )
+        return decision
+
+    status_changed = decision.decision_status != decision_status
+    for field_name, new_value in {
+        "decision_status": decision_status,
+        "decision_type": decision_type,
+        "decision_reason": decision_reason,
+        "condition_text": condition_text,
+    }.items():
+        old_value = getattr(decision, field_name)
+        if old_value != new_value:
+            audit_service.log_change(
+                db, "AdmissionDecision", decision.id, field_name, old_value, new_value, created_by,
+            )
+            setattr(decision, field_name, new_value)
+
+    decision.decision_date = datetime.now(timezone.utc)
+    if status_changed:
+        decision.exported_at = None
+
     return decision
+
+
+def get_latest_decisions_bulk(db, application_ids: list[int]) -> dict[int, AdmissionDecision]:
+    """
+    ADDED: the same answer as calling get_latest_decision() once per
+    application, but in ONE query for the whole set.
+
+    Same round-trip reasoning as the bulk helpers in mark_service: "latest
+    decision for each of 300 applications" done one at a time is 300
+    sequential network waits on an operation triggered by editing one
+    threshold.
+
+    Applications with no decision are absent from the returned dict, so
+    callers can use .get() and treat a miss exactly like get_latest_decision()
+    returning None.
+    """
+    if not application_ids:
+        return {}
+
+    unique_ids = list(set(application_ids))
+    latest_by_application: dict[int, AdmissionDecision] = {}
+
+    CHUNK_SIZE = 500
+    for start in range(0, len(unique_ids), CHUNK_SIZE):
+        chunk = unique_ids[start:start + CHUNK_SIZE]
+        decisions = (
+            db.query(AdmissionDecision)
+            .filter(AdmissionDecision.application_id.in_(chunk))
+            .order_by(AdmissionDecision.decision_date.asc(), AdmissionDecision.id.asc())
+            .all()
+        )
+        # Ascending order means the last seen per application is the latest —
+        # the same rule as get_latest_decision()'s decisions[-1]. id breaks
+        # ties, since rows written in one batch can share a timestamp.
+        for decision in decisions:
+            latest_by_application[decision.application_id] = decision
+
+    return latest_by_application
  
  
 def get_decisions_for_application(db, application_id: int) -> list[AdmissionDecision]:
@@ -104,9 +180,14 @@ def get_program_decisions(db, program_id: int, status_filter: DecisionStatus | N
     from app.models import Application
 
     applications = db.query(Application).filter_by(program_id=program_id).all()
+
+    # CHANGED: was get_latest_decision() inside the loop — one query per
+    # application. Same results, 1 query instead of N.
+    latest_by_application = get_latest_decisions_bulk(db, [a.id for a in applications])
+
     results = []
     for application in applications:
-        latest = get_latest_decision(db, application.id)
+        latest = latest_by_application.get(application.id)
         if latest is None:
             continue
         if status_filter is not None and latest.decision_status != status_filter:
@@ -115,19 +196,44 @@ def get_program_decisions(db, program_id: int, status_filter: DecisionStatus | N
     return results
 
 
-def export_to_asr(db, program_id: int, exported_by: int) -> dict:
+def get_export_file_path(db, program_id: int) -> str:
     """
-    Builds the outbound Decisions-<program_code>-<date>.xlsx and marks every
-    included decision as exported. Reuses application_service.export_decision_list()
-    for the row data (already the confirmed ASR-matching shape: Campus Id,
-    Academic Plan, Last Name, First Name, Decision) rather than re-deriving it —
-    that function's whole job is producing exactly this data.
+    ADDED: where this programme's Decisions export for today is written.
+
+    Split out so export_to_asr() (which writes the file) and the download
+    endpoint (which serves it) agree on one path without either re-deriving
+    it — that agreement is what lets a download reuse the file the export run
+    already produced instead of rebuilding the whole workbook a second time.
     """
     import os
     from datetime import datetime, timezone
+    from app.models import Program
+
+    program = db.get(Program, program_id)
+    program_code = program.code if program else str(program_id)
+    export_dir = os.getenv("EXPORT_DIR", "/tmp/admit_exports")
+    os.makedirs(export_dir, exist_ok=True)
+    date_str = datetime.now(timezone.utc).date().isoformat()
+    return os.path.join(export_dir, f"Decisions-{program_code}-{date_str}.xlsx")
+
+
+def build_decision_export_workbook(db, program_id: int) -> tuple:
+    """
+    ADDED: builds the outbound Decisions-<program_code>-<date>.xlsx workbook
+    in memory with no side effects — no disk write, no marking decisions
+    exported. Shared by export_to_asr() below and by the download endpoint
+    when no already-built file is on disk to serve.
+
+    Reuses application_service.export_decision_list() for the row data
+    (already the confirmed ASR-matching shape: Campus Id, Academic Plan,
+    Last Name, First Name, Decision) rather than re-deriving it.
+
+    Returns (buffer, filename); buffer is a BytesIO positioned at the start.
+    """
+    import os
+    from io import BytesIO
     from openpyxl import Workbook
     from app.services import application_service
-    from app.models import Program
 
     rows = application_service.export_decision_list(db, program_id)
 
@@ -140,19 +246,50 @@ def export_to_asr(db, program_id: int, exported_by: int) -> dict:
         for row in rows:
             ws.append([row[h] for h in headers])
 
-    program = db.get(Program, program_id)
-    program_code = program.code if program else str(program_id)
-    export_dir = os.getenv("EXPORT_DIR", "/tmp/admit_exports")
-    os.makedirs(export_dir, exist_ok=True)
-    date_str = datetime.now(timezone.utc).date().isoformat()
-    file_path = os.path.join(export_dir, f"Decisions-{program_code}-{date_str}.xlsx")
-    wb.save(file_path)
+    filename = os.path.basename(get_export_file_path(db, program_id))
+
+    buffer = BytesIO()
+    wb.save(buffer)
+    buffer.seek(0)
+    return buffer, filename
+
+
+def export_to_asr(db, program_id: int, exported_by: int) -> dict:
+    """
+    Builds the outbound Decisions-<program_code>-<date>.xlsx, writes it to
+    disk, and marks every included decision as exported.
+
+    CHANGED: the file is deliberately left on disk so the download endpoint
+    can stream it straight back rather than rebuilding the same workbook from
+    the same data — that duplicated rebuild is why downloading used to take as
+    long as generating.
+    """
+    buffer, _filename = build_decision_export_workbook(db, program_id)
+
+    file_path = get_export_file_path(db, program_id)
+    with open(file_path, "wb") as f:
+        f.write(buffer.getvalue())
 
     # Mark every exported decision — mirrors mark_exported()'s single-decision
     # logic, applied across the batch that just got written to the file.
+    # CHANGED: marks the objects already loaded here and batches the audit
+    # entries, instead of re-fetching each decision by id and logging one at
+    # a time.
     decisions = get_program_decisions(db, program_id)
+    exported_at = datetime.now(timezone.utc)
+    audit_entries = []
     for decision in decisions:
-        mark_exported(db, decision.id, exported_by)
+        audit_entries.append({
+            "table_name": "AdmissionDecision",
+            "record_id": decision.id,
+            "field_changed": "exported_at",
+            "old_value": decision.exported_at,
+            "new_value": exported_at,
+            "changed_by": exported_by,
+        })
+        decision.exported_at = exported_at
+
+    audit_service.log_changes_bulk(db, audit_entries)
 
     return {
         "exported_count": len(decisions),

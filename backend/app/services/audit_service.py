@@ -61,6 +61,51 @@ def log_change(db, table_name: str, record_id: int, field_changed: str, old_valu
     return entry
 
 
+def log_changes_bulk(db, changes: list[dict]) -> int:
+    """
+    ADDED: writes many audit entries in ONE statement instead of one per entry.
+
+    Same rows log_change() would produce — each dict takes the same fields
+    (table_name, record_id, field_changed, old_value, new_value, changed_by) —
+    but inserted as a single executemany. Same round-trip reasoning that made
+    log_change() drop its per-entry flush: a criteria recalculation or a
+    decisions export writes hundreds of audit rows at once.
+
+    Safe to insert this way precisely because nothing ever reads an audit
+    row's id back — these are append-only entries, so they don't need the
+    per-object ORM bookkeeping. The insert joins the caller's open
+    transaction like any other write, so an error still rolls the whole thing
+    back; the router's existing commit() is what persists it.
+
+    Returns how many entries were written.
+    """
+    if not changes:
+        return 0
+
+    from sqlalchemy import insert
+
+    now = datetime.now(timezone.utc)
+    rows = []
+    for change in changes:
+        old_value = change.get("old_value")
+        new_value = change.get("new_value")
+        rows.append({
+            "user_id": change.get("changed_by"),
+            "table_name": change["table_name"],
+            "field_changed": change["field_changed"],
+            # Same CREATE-vs-UPDATE inference log_change() uses, so entries
+            # written either way are indistinguishable in the trail.
+            "action_type": AuditActionType.CREATE if old_value is None else AuditActionType.UPDATE,
+            "record_id": change["record_id"],
+            "old_value": str(old_value) if old_value is not None else None,
+            "new_value": str(new_value) if new_value is not None else None,
+            "timestamp": now,
+        })
+
+    db.execute(insert(AuditLog), rows)
+    return len(rows)
+
+
 def get_audit_trail(db, table_name: str, record_id: int) -> list[AuditLog]:
     """
     UNCHANGED — all logged changes for one record, most recent first.

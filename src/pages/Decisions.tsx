@@ -230,7 +230,9 @@ function Decisions({ role }: DecisionsProps) {
     // ADDED: handleDownload calls the real download endpoint (GET
     // /api/decisions/export/{program_id}/download), gets the actual .xlsx
     // bytes back, and triggers a real browser file save — replacing the old
-    // `alert("Downloading ...")` placeholder.
+    // `alert("Downloading ...")` placeholder. The backend serves the file the
+    // export above already wrote, so this is a straight file transfer rather
+    // than a second full rebuild of the same workbook.
     async function handleDownload() {
         if (programId === null) return;
 

@@ -43,6 +43,18 @@ body {
     padding: 12px;
     margin-bottom: 8px;
     border-radius: 6px;
+
+    /* ADDED: Logout is a <button> now (it performs an action rather than
+       navigating), and a button doesn't inherit the styling an <a> gets for
+       free — without these it renders grey, bordered, centred and in the
+       browser's default font, next to the links it should match. Harmless on
+       the anchors, which already resolve to these values. */
+    width: 100%;
+    text-align: left;
+    background: none;
+    border: none;
+    font-family: inherit;
+    cursor: pointer;
 }
 
 .sidebar-item:hover {

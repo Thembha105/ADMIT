@@ -129,17 +129,34 @@ def rank_applicants(db, program_id: int, applicant_ids: list[int]) -> list[dict]
     all_criteria = criteria_service.get_all_criteria(db, program_id)
     criteria_by_pathway = {c.source: c for c in all_criteria}
 
+    # Bulk query 3 (one per pathway) — every average.
+    #
+    # CHANGED: was calculate_average() per applicant, which is the one
+    # remaining per-person round-trip in this function. It has to be grouped
+    # by pathway rather than done in a single call, because each pathway can
+    # configure a different course-inclusion list and the average must respect
+    # its own pathway's rule. That makes this one query per pathway (two),
+    # not one per applicant.
+    ids_by_pathway: dict = {}
+    for applicant_id in applicant_ids:
+        ids_by_pathway.setdefault(pathway_by_applicant.get(applicant_id), []).append(applicant_id)
+
+    averages: dict[int, float | None] = {}
+    for pathway, ids in ids_by_pathway.items():
+        criteria = criteria_by_pathway.get(pathway)
+        included_courses = (
+            mark_service.get_included_courses(criteria.weighting_rules) if criteria else None
+        )
+        averages.update(
+            mark_service.calculate_averages_bulk(db, ids, included_courses=included_courses)
+        )
+
     ranked = []
     for applicant_id in applicant_ids:
         pathway = pathway_by_applicant.get(applicant_id)
         criteria = criteria_by_pathway.get(pathway)
+        average = averages.get(applicant_id)
 
-        included_courses = (
-            mark_service.get_included_courses(criteria.weighting_rules) if criteria else None
-        )
-        average = mark_service.calculate_average(
-            db, applicant_id, included_courses=included_courses,
-        )
         classification = classify_applicant(
             db, applicant_id, program_id,
             precomputed_average=average, criteria=criteria,

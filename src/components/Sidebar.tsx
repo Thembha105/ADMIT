@@ -1,5 +1,7 @@
-import { NavLink } from "react-router-dom";
+import { NavLink, useNavigate } from "react-router-dom";
 import type { Role } from "../types";
+// ADDED: logout has to actually discard the session, not just navigate away.
+import { logout } from "../api/client";
 
 interface SidebarProps {
     role: Role;
@@ -7,10 +9,25 @@ interface SidebarProps {
 }
 
 function Sidebar({ role, active }: SidebarProps) {
-    
+    const navigate = useNavigate();
+
     // Helper for link styling
     function linkClass(name: string): string {
         return active === name ? "sidebar-item active" : "sidebar-item";
+    }
+
+    // ADDED: a real logout.
+    //
+    // This used to be a plain <NavLink to="/">, which only changed the URL —
+    // the JWT stayed in localStorage, so the user was never actually signed
+    // out. Anyone could press Back, or type /dashboard, and carry straight on
+    // with a live token that the API still honoured.
+    //
+    // navigate(..., { replace: true }) puts the login screen IN PLACE OF the
+    // page being left, so Back doesn't return to it.
+    function handleLogout() {
+        logout();
+        navigate("/", { replace: true });
     }
 
     return (
@@ -47,10 +64,11 @@ function Sidebar({ role, active }: SidebarProps) {
                 </NavLink>
             )}
 
-            {/* Logout */}
-            <NavLink to="/" className="sidebar-item">
+            {/* Logout — a button, not a link: it performs an action
+                (discarding the session) rather than navigating to a page. */}
+            <button type="button" className="sidebar-item" onClick={handleLogout}>
                 Logout
-            </NavLink>
+            </button>
         </aside>
     );
 }

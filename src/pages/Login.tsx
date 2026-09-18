@@ -57,7 +57,10 @@ function Login({ onLogin }: LoginProps) {
       // result.role is used as-is; Role's string values match what the
       // backend returns (see types.ts).
       onLogin(result.role as Role);
-      navigate("/dashboard");
+      // CHANGED: replace, so the login screen isn't left behind in history.
+      // Otherwise Back from the dashboard returns to a filled-in login form,
+      // and Back again from there could re-enter the app.
+      navigate("/dashboard", { replace: true });
     } catch (err) {
       console.error(err);
       // CHANGED: previously this catch showed "Incorrect username or

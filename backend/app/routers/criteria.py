@@ -207,37 +207,49 @@ def get_ranking_preview(
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Preview failed: {str(e)}")
 
-
 # ════════════════════════════════════════════════════════════════════════════
-# HELPER - Get qualification summary for a program (thresholds already set)
+# HELPER - How many applicants qualify under the thresholds CURRENTLY set
 # ════════════════════════════════════════════════════════════════════════════
 
-@router.get("/{program_id}/qualification-summary")
+@router.get("/{program_id}/{source}/qualification-summary")
 def get_qualification_summary(
     program_id: int,
+    source: ApplicantPathway,
     db: Session = Depends(get_db),
     current_user=Depends(require_permission("view_all")),
 ):
     """
-    How many of this program's applicants qualify (accept/borderline/reject)
-    against the criteria thresholds actually set right now for this program —
-    the counts the Criteria page shows next to "Current Criteria". Distinct
-    from /ranking-preview above, which sweeps a set of candidate thresholds
-    not yet committed to.
+    ADDED: how many of this pathway's applicants qualify to accept, sit
+    borderline, or qualify to reject against the thresholds actually saved
+    right now — the counts shown under "Current Criteria" on the Criteria page.
+
+    Distinct from /ranking-preview above, which sweeps candidate thresholds
+    not yet committed to; this reports the threshold in effect.
+
+    Scoped to a pathway for the same reason as the preview: CSC05 and CSC06
+    have their own thresholds, so a combined count would be meaningless.
 
     Returns:
     {
       "program_id": 1,
-      "threshold_accept": 72.0,
-      "threshold_reject": 60.0,
+      "source": "csc05",
+      "threshold_accept": 82.0,
+      "threshold_reject": 70.0,
       "applicants_total": 150,
-      "accept_count": 80,
-      "borderline_count": 40,
-      "reject_count": 25,
-      "not_yet_ranked_count": 5
+      "accept_count": 60,
+      "borderline_count": 42,
+      "reject_count": 46,
+      "not_yet_ranked_count": 2
     }
+
+    404 means this pathway has no thresholds saved yet — a normal state before
+    a convener saves for the first time, which the page shows as "not saved
+    yet" rather than as zero qualifying applicants.
     """
-    summary = criteria_service.get_qualification_summary(db, program_id)
+    summary = criteria_service.get_qualification_summary(db, program_id, source)
     if summary is None:
-        raise HTTPException(status_code=404, detail="Criteria not found for this program")
+        raise HTTPException(
+            status_code=404,
+            detail=f"Criteria not found for this program and pathway ({source.value})",
+        )
     return summary

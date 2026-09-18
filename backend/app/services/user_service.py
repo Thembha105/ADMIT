@@ -21,39 +21,41 @@ in one place, rather than hidden behind a role == "admin" shortcut.
 
 
 PERMISSIONS: dict[UserRole, set[str]] = {
-    UserRole.ADMIN: {
-        "manage_users",       # create/deactivate user accounts
-        "manage_programs",    # create/update Program records
-        "manage_applicants",  # manually register a new applicant (admin-entered, not import)
-        "edit_applicant",     # edit applicant details / motivation review flag
-        "create_mark",        # manually enter a mark (e.g. from a transcript)
-        "import_data",        # run import_service.import_snapshot() (full ASR bundle)
-        "import_marks",       # run a marks-only import (UCT or external, standalone)
-        "set_criteria",       # set/update Criteria thresholds
-        "verify_mark",        # move a Mark from pending_verification -> verified/rejected
-        "record_decision",    # write an AdmissionDecision
-        "export_decisions",   # generate the outbound Decisions-<date>.xlsx
+        UserRole.ADMIN: {
+        "manage_users",
+        "manage_programs",
+        "manage_applicants",
+        "edit_applicant",
+        "create_mark",
+        "import_data",
+        "import_marks",
+        "verify_mark",
+        "export_decisions",
         "view_audit_log",
-        "view_all",           # read applicants/applications/marks/criteria
+        "view_all",
     },
     UserRole.CONVENER: {
-        "edit_applicant",     # conveners review/edit applicant motivation details
-        "create_mark",        # conveners manually enter external (CSC06) marks from transcripts
-        "import_marks",       # conveners can run a marks-only import for their program
-        "set_criteria",       # conveners own their program's thresholds
+        "edit_applicant",
+        "create_mark",
+        "import_marks",
+        "set_criteria",
         "verify_mark",
-        "record_decision",
+        "record_decision",   # decide/override directly — authoritative, closes voting
         "export_decisions",
         "view_all",
     },
     UserRole.COMMITTEE_MEMBER: {
-        "record_decision",    # committee members record decisions directly
-                              # (e.g. after a committee vote) — previously
-                              # read-only here, changed per product decision.
+        # CHANGED: "record_decision" (calls POST /api/decisions/ directly) is
+        # gone — that would let a member bypass the quorum entirely. In its
+        # place: "cast_vote", which only allows casting one structured vote
+        # (POST /api/committee-votes/...), still enforcing the one-vote-lock
+        # and quorum rule in committee_vote_service.cast_vote(). Their vote is
+        # still recorded in the database exactly as before — this only removes
+        # the ability to skip voting and record a decision unilaterally.
+        "cast_vote",
         "view_all",
     },
 }
-
 
 # SERVICE FUNCTIONS:
 

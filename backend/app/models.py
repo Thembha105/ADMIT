@@ -59,6 +59,15 @@ class AuditActionType(str, enum.Enum):# Type of auditlog action
     UPDATE = "update"
     DELETE = "delete"
 
+class CommitteeVoteChoice(str, enum.Enum):
+    """
+    ADDED: accept/reject only — no abstain. Matches the original mock UI's
+    two-option dropdowns.
+    """
+    ACCEPT = "accept"
+    REJECT = "reject"
+
+
 
 
 #CLASSES: entities represented within the database.
@@ -315,6 +324,48 @@ class AdmissionDecision(Base):
  
     # Relationships
     application = relationship("Application", back_populates="decisions")
+
+    # CHANGED: an application keeps exactly ONE decision row, updated in
+    # place. It used to accumulate a new row per re-evaluation, so a few
+    # threshold edits left a single student with a dozen rows. This
+    # constraint is the backstop that stops that coming back.
+    __table_args__ = (
+        UniqueConstraint("application_id", name="uq_decision_per_application"),
+    )
+
+
+class CommitteeVote(Base):
+    """
+    ADDED: one committee member's vote on one application.
+
+    Exists to resolve a real gap: the frontend always modelled three
+    structured per-member votes; the backend only ever stored a free-text
+    summary (AdmissionDecision.decision_reason). This table is the votes
+    themselves — decision_reason remains the human-readable summary a
+    convener sees, not something this table replaces.
+
+    Locking rule (per the finalised spec): once a member submits a vote, it
+    is PERMANENT — they cannot vote again on this application, and the
+    service layer enforces this (see committee_vote_service.cast_vote),
+    not just the UI. The unique constraint below still exists, but it
+    guards against a genuine double-insert race, not "vote again to
+    change your mind" — that path is explicitly rejected.
+    """
+    __tablename__ = "committee_votes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    application_id = Column(Integer, ForeignKey("applications.id"), nullable=False)
+    voter_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    vote = Column(Enum(CommitteeVoteChoice), nullable=False)
+    voted_at = Column(DateTime, nullable=False)
+
+    application = relationship("Application")
+    voter = relationship("User")
+
+    __table_args__ = (
+        UniqueConstraint("application_id", "voter_id", name="uq_vote_per_member_per_application"),
+    )
+
  
  
 class AuditLog(Base):

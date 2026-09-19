@@ -150,8 +150,6 @@ def check_and_record_outcome(db, application_id: int, recorded_by: int | None = 
     else:
         outcome = DecisionStatus.UNDER_REVIEW  # tie — no tiebreak rule specified
 
-    reason = f"Committee vote: {accept_count} accept, {reject_count} reject ({len(votes)} of {required} members)"
-
     return decision_service.record_decision(
-        db, application_id, outcome, "committee_vote", reason, None, recorded_by,
+        db, application_id, outcome, "committee_vote", None, recorded_by,
     )

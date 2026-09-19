@@ -289,14 +289,11 @@ def recalculate_all_decisions(db, program_id: int, source: ApplicantPathway,
         if latest is not None and latest.decision_status == new_status:
             continue  # unchanged — leave the row (and its export state) alone
 
-        reason = f"recalculated after criteria change (classification: {classification})"
-
         if latest is None:
             decision = AdmissionDecision(
                 application_id=application.id,
                 decision_status=new_status,
                 decision_type="automated",
-                decision_reason=reason,
                 condition_text=None,
                 decision_date=now,
             )
@@ -314,7 +311,6 @@ def recalculate_all_decisions(db, program_id: int, source: ApplicantPathway,
         })
         latest.decision_status = new_status
         latest.decision_type = "automated"
-        latest.decision_reason = reason
         latest.decision_date = now
         # The exported file no longer reflects this decision, so it must not
         # keep claiming it was already sent to ASR.

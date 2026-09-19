@@ -9,27 +9,26 @@ import { setToken, setStoredRole, parseContentDispositionFilename } from "../api
  * The Decisions table shows the rows the ASR export writes, with ASR's own
  * column headers and decision wording (from the real "Decisions - 2022-11-07"
  * file). These tests stub the backend and check the page renders those rows
- * as-is, filters on ASR's categories, and offers export to exactly the roles
- * the backend permits.
+ * as-is, builds its Decision filter from the stored wording (no hardcoded
+ * categories), and offers export to the roles allowed on this page.
  */
 
 const EXPORT_ROWS = [
   {
     "Campus Id": "NKSMZW005", "Academic Plan": "SH001CSC05", "Last Name": "Nkosi",
-    "First Name": "Mzwandile", "Decision": "Conditional Offer", decision_category: "Conditional Offer",
+    "First Name": "Mzwandile", "Decision": "Conditional Offer",
   },
   {
     "Campus Id": "VNDEMM001", "Academic Plan": "SH001CSC05", "Last Name": "Van der Merwe",
     "First Name": "Emma", "Decision": "Conditional Offer: Change application from CSC05 to CSC06",
-    decision_category: "Conditional Offer",
   },
   {
     "Campus Id": "NLXGRE005", "Academic Plan": "SH001CSC06", "Last Name": "Nel",
-    "First Name": "Gregory", "Decision": "Deny: Not competitive", decision_category: "Deny: Not competitive",
+    "First Name": "Gregory", "Decision": "Deny: Not competitive",
   },
   {
     "Campus Id": "KHMTHA002", "Academic Plan": "SH001CSC06", "Last Name": "Khumalo",
-    "First Name": "Thabo", "Decision": "Firm Offer", decision_category: "Firm Offer",
+    "First Name": "Thabo", "Decision": "Firm Offer",
   },
 ];
 
@@ -111,7 +110,26 @@ describe("Decisions page", () => {
     expect(within(t).getByText("Deny: Not competitive")).toBeInTheDocument();
   });
 
-  it("filters by ASR decision category, including qualified decisions", async () => {
+  it("builds the Decision filter from the stored wording, not a fixed list", async () => {
+    stubBackend();
+    renderAs("admin");
+    await screen.findByText("NKSMZW005");
+
+    const chips = screen
+      .getAllByRole("button")
+      .filter((el) => el.classList.contains("filter-option"))
+      .map((el) => el.textContent);
+    expect(chips).toEqual([
+      "Conditional Offer",
+      "Conditional Offer: Change application from CSC05 to CSC06",
+      "Deny: Not competitive",
+      "Firm Offer",
+    ]);
+    // Nothing that isn't in the DB, e.g. the old hardcoded option.
+    expect(chips).not.toContain("Deny: Requirements not met");
+  });
+
+  it("filters on the exact stored Decision", async () => {
     stubBackend();
     renderAs("admin");
     await screen.findByText("NKSMZW005");
@@ -123,9 +141,8 @@ describe("Decisions page", () => {
       expect(screen.queryByText("NLXGRE005")).not.toBeInTheDocument();
     });
     expect(screen.queryByText("KHMTHA002")).not.toBeInTheDocument();
-    // Both conditional offers stay — the qualified one included.
+    expect(screen.queryByText("VNDEMM001")).not.toBeInTheDocument();
     expect(screen.getByText("NKSMZW005")).toBeInTheDocument();
-    expect(screen.getByText("VNDEMM001")).toBeInTheDocument();
   });
 
   it("filters by Academic Plan", async () => {
@@ -150,15 +167,17 @@ describe("Decisions page", () => {
     expect(await screen.findByText(/No decisions ready for export yet/)).toBeInTheDocument();
   });
 
-  it("offers export to admin and convener, matching the backend permission", async () => {
+  it("offers export to admin", async () => {
     stubBackend();
-    const { unmount } = renderAs("admin");
+    renderAs("admin");
     expect(await screen.findByText("Generate Decision Export")).toBeInTheDocument();
-    unmount();
+  });
 
+  it("does not offer export to conveners (canExport is admin-only)", async () => {
     stubBackend();
     renderAs("convener");
-    expect(await screen.findByText("Generate Decision Export")).toBeInTheDocument();
+    await screen.findByText("NKSMZW005");
+    expect(screen.queryByText("Generate Decision Export")).not.toBeInTheDocument();
   });
 
   it("does not offer export to committee members", async () => {

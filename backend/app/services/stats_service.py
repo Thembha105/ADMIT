@@ -25,7 +25,6 @@ from app.models import (
     AdmissionDecision,
     ApplicantPathway,
     ApplicationStatus,
-    DecisionStatus,
 )
 
 
@@ -73,13 +72,24 @@ def get_program_stats(db, program_id: int) -> dict:
         .order_by(AdmissionDecision.decision_date.desc())
         .all()
     )
-    latest_by_application: dict[int, DecisionStatus] = {}
+    latest_by_application: dict[int, str] = {}
     for application_id, decision_status in decisions:
         latest_by_application.setdefault(application_id, decision_status)
 
-    decision_counts: dict[DecisionStatus, int] = {}
+    # CHANGED: decision_status is ASR wording, which can carry detail after
+    # the decision ("Conditional Offer: Change application from CSC05 to
+    # CSC06"), so each decision is counted by how its wording starts.
+    decision_counts = {"under_review": 0, "conditional_offers": 0, "firm_offers": 0, "rejected": 0}
     for decision_status in latest_by_application.values():
-        decision_counts[decision_status] = decision_counts.get(decision_status, 0) + 1
+        text = (decision_status or "").strip().lower()
+        if text.startswith("firm offer"):
+            decision_counts["firm_offers"] += 1
+        elif text.startswith("conditional offer"):
+            decision_counts["conditional_offers"] += 1
+        elif text.startswith("deny"):
+            decision_counts["rejected"] += 1
+        elif text.startswith("under review"):
+            decision_counts["under_review"] += 1
 
     return {
         "total": total,
@@ -88,10 +98,10 @@ def get_program_stats(db, program_id: int) -> dict:
         "applied": status_counts.get(ApplicationStatus.APPLIED, 0),
         "reviewed": status_counts.get(ApplicationStatus.REVIEWED, 0),
         "decision_pending": status_counts.get(ApplicationStatus.DECISION_PENDING, 0),
-        "under_review": decision_counts.get(DecisionStatus.UNDER_REVIEW, 0),
-        "conditional_offers": decision_counts.get(DecisionStatus.CONDITIONALLY_ACCEPTED, 0),
-        "firm_offers": decision_counts.get(DecisionStatus.ACCEPTED, 0),
-        "rejected": decision_counts.get(DecisionStatus.REJECTED, 0),
+        "under_review": decision_counts["under_review"],
+        "conditional_offers": decision_counts["conditional_offers"],
+        "firm_offers": decision_counts["firm_offers"],
+        "rejected": decision_counts["rejected"],
         # Applications with no decision recorded yet — the dashboard's most
         # actionable number ("how much work is left"), and not derivable from
         # the other counts without knowing they're mutually exclusive.

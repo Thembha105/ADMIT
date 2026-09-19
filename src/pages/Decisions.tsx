@@ -22,8 +22,7 @@ interface ExportRow {
   "Academic Plan": string;
   "Last Name": string;
   "First Name": string;
-  "Decision": string;
-  decision_category: string;
+  "Decision": string; // stored wording from the DB, shown exactly as ASR receives it
 }
 
 // This export's columns, in the export's order.
@@ -39,31 +38,24 @@ interface DecisionsProps {
   role: Role;
 }
 
-const DECISION_CATEGORIES = [
-  "Firm Offer",
-  "Conditional Offer",
-  "Deny: Not competitive",
-  "Deny: Requirements not met",
-];
-
 const ACADEMIC_PLANS = ["SH001CSC05", "SH001CSC06"];
 
-// Picks the badge colour modifier defined in index.css.
-function badgeModifier(category: string): string {
-  if (category === "Firm Offer") return "accept";
-  if (category === "Conditional Offer") return "conditional";
-  if (category.startsWith("Deny")) return "deny";
+// Picks the badge colour modifier defined in index.css from the stored
+// wording's opening words. Colour only — the text shown is never changed.
+function badgeModifier(decision: string): string {
+  if (decision.startsWith("Firm Offer")) return "accept";
+  if (decision.startsWith("Conditional Offer")) return "conditional";
+  if (decision.startsWith("Deny")) return "deny";
   return "";
 }
 
-// ASR's download filename, 
-// backend returns the file when it is downloaded.
+// ASR's download filename, backend returns the file when it is downloaded.
 function exportFileName(): string {
   return `Decisions - ${new Date().toISOString().split("T")[0]}.xlsx`;
 }
 
 function Decisions({ role }: DecisionsProps) {
-  // The backend grants "export_decisions" to both admin and convener
+  // The backend grants "export_decisions" to both admin 
   
   const canExport = role === "admin";
 
@@ -141,6 +133,12 @@ function Decisions({ role }: DecisionsProps) {
     setSearchDecision("");
   }
 
+  // Filter options are the decisions actually stored in the DB, not a fixed list.
+  const decisionOptions = useMemo(
+    () => Array.from(new Set(rows.map((row) => row.Decision))).sort(),
+    [rows]
+  );
+
   const activeFilterCount =
     activeCategories.length + (academicPlan !== "All academic plans" ? 1 : 0);
 
@@ -157,7 +155,7 @@ function Decisions({ role }: DecisionsProps) {
 
         const matchesCategory =
           activeCategories.length === 0 ||
-          activeCategories.includes(row.decision_category);
+          activeCategories.includes(row.Decision);
 
         const matchesPlan =
           academicPlan === "All academic plans" ||
@@ -166,9 +164,8 @@ function Decisions({ role }: DecisionsProps) {
         return matchesSearch && matchesCategory && matchesPlan;
       })
       .sort((a, b) => {
-        const aOrder = DECISION_CATEGORIES.indexOf(a.decision_category);
-        const bOrder = DECISION_CATEGORIES.indexOf(b.decision_category);
-        return sortDesc ? aOrder - bOrder : bOrder - aOrder;
+        const order = a.Decision.localeCompare(b.Decision);
+        return sortDesc ? order : -order;
       });
   }, [rows, searchDecision, activeCategories, academicPlan, sortDesc]);
 
@@ -288,7 +285,7 @@ function Decisions({ role }: DecisionsProps) {
                   <p className="filter-label">Decision</p>
 
                   <div className="filter-options">
-                    {DECISION_CATEGORIES.map((category) => {
+                    {decisionOptions.map((category) => {
                       const active = activeCategories.includes(category);
                       return (
                         <button
@@ -333,7 +330,7 @@ function Decisions({ role }: DecisionsProps) {
               </div>
             )}
 
-            {/* Export admin — sits below the filters, above the table */}
+            {/* Export admin - sits below the filters, above the table */}
             <div className="export-button-container">
               {canExport ? (
                 <>
@@ -390,7 +387,7 @@ function Decisions({ role }: DecisionsProps) {
                         <td>{row["Last Name"]}</td>
                         <td>{row["First Name"]}</td>
                         <td>
-                          <span className={`decision-badge ${badgeModifier(row.decision_category)}`}>
+                          <span className={`decision-badge ${badgeModifier(row.Decision)}`}>
                             {row.Decision}
                           </span>
                         </td>

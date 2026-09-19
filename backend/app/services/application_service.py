@@ -12,7 +12,7 @@ same known overlap flagged in applicant_service/mark_service, not resolved here.
  
 from sqlalchemy.orm import joinedload, selectinload
 
-from app.models import Application, Applicant, ApplicationStatus, DecisionStatus
+from app.models import Application, Applicant, ApplicationStatus
 from app.services import audit_service
  
  
@@ -50,64 +50,12 @@ def update_status(db, application_id: int, new_status: ApplicationStatus, update
 # ASR Decisions file format
 #
 # Matched against the real ASR file (Decisions - 2022-11-07.xlsx): one sheet
-# named "Decisions", these five columns in this order, and a Decision column
-# worded in ASR's own vocabulary rather than this system's enum values.
+# named "Decisions" with these five columns in this order. The Decision
+# column is AdmissionDecision.decision_status exactly as stored — it already
+# holds ASR's own wording, so nothing here translates it.
 # ════════════════════════════════════════════════════════════════════════════
 
 ASR_DECISION_COLUMNS = ["Campus Id", "Academic Plan", "Last Name", "First Name", "Decision"]
-
-ASR_FIRM_OFFER = "Firm Offer"
-ASR_CONDITIONAL_OFFER = "Conditional Offer"
-ASR_DENY_NOT_COMPETITIVE = "Deny: Not competitive"
-ASR_DENY_REQUIREMENTS_NOT_MET = "Deny: Requirements not met"
-
-
-def asr_decision_category(decision) -> str | None:
-    """
-    The base ASR wording for a decision, or None when the decision has no ASR
-    equivalent and must not be exported.
-
-    under_review returns None: it means "a person still has to decide", not a
-    decision, and the real Decisions file contains no such rows.
-
-    Every rejection currently maps to "Deny: Not competitive". ASR also uses
-    "Deny: Requirements not met", but in the real file that is a convener's
-    judgement (most were duplicate applications) that nothing in the data
-    model records yet — so it cannot be derived here and is not guessed at.
-    """
-    status = decision.decision_status
-    if status == DecisionStatus.ACCEPTED:
-        return ASR_FIRM_OFFER
-    if status == DecisionStatus.CONDITIONALLY_ACCEPTED:
-        return ASR_CONDITIONAL_OFFER
-    if status == DecisionStatus.REJECTED:
-        return ASR_DENY_NOT_COMPETITIVE
-    return None
-
-
-def format_asr_decision(decision) -> str | None:
-    """
-    The full Decision cell as ASR writes it: the base wording plus, where the
-    decision carries one, its condition text — following the two qualifier
-    styles in the real file:
-
-        Conditional Offer: Change application from CSC05 to CSC06
-        Deny: requirements not met (duplicate application for CS)
-
-    i.e. a colon for an offer's condition, brackets for a denial's reason.
-    A firm offer is unconditional, so it never carries a qualifier.
-    """
-    category = asr_decision_category(decision)
-    if category is None:
-        return None
-
-    qualifier = (decision.condition_text or "").strip()
-    if not qualifier or category == ASR_FIRM_OFFER:
-        return category
-    if category == ASR_CONDITIONAL_OFFER:
-        return f"{category}: {qualifier}"
-    return f"{category} ({qualifier})"
-
 
 def export_decision_list(db, program_id: int) -> list[dict]:
     """
@@ -121,13 +69,12 @@ def export_decision_list(db, program_id: int) -> list[dict]:
     this service's job. This function's responsibility ends at "here's the
     correct data, in the right shape."
  
-    Only includes applications with a FINAL decision: no decision at all, or a
-    latest decision still under_review, means it isn't ready to export.
+    Leaves out applications with no decision, or whose decision is still
+    "Under Review" — those aren't ready for ASR yet.
 
-    Each row carries the five ASR columns plus two internal keys
-    (decision_category, decision_id). The spreadsheet writes only
-    ASR_DECISION_COLUMNS; the Decisions page reads the same rows, so the page
-    and the exported file can never disagree about what is being exported.
+    Each row carries the five ASR columns plus an internal decision_id. The
+    spreadsheet writes only ASR_DECISION_COLUMNS; the Decisions page reads the
+    same rows, so the page and the exported file can never disagree.
     """
     applications = (
         db.query(Application)
@@ -153,13 +100,10 @@ def export_decision_list(db, program_id: int) -> list[dict]:
             application.decisions, key=lambda d: (d.decision_date, d.id)
         )
 
-        # CHANGED: the Decision column used to be the raw enum value
-        # ("accepted", "rejected", "under_review"). ASR expects its own
-        # wording — see format_asr_decision. Under-review applications have
-        # no ASR wording at all (they aren't decided yet), so they are left
-        # out of the export entirely, as they are in the real Decisions file.
-        category = asr_decision_category(latest_decision)
-        if category is None:
+        # CHANGED: the Decision column is decision_status read as-is — it
+        # already holds ASR's wording, so there is no mapping.
+        decision = (latest_decision.decision_status or "").strip()
+        if not decision or decision.lower().startswith("under review"):
             continue
 
         rows.append({
@@ -167,11 +111,9 @@ def export_decision_list(db, program_id: int) -> list[dict]:
             "Academic Plan": f"SH001{application.applicant.source.value.upper()}",  # matches real file format, e.g. "SH001CSC05"
             "Last Name": application.applicant.last_name,
             "First Name": application.applicant.first_name,
-            "Decision": format_asr_decision(latest_decision),
+            "Decision": decision,
             # Not written to the spreadsheet (see ASR_DECISION_COLUMNS) —
-            # carried so the Decisions page can filter by category and so the
-            # export can mark exactly the decisions it wrote as exported.
-            "decision_category": category,
+            # lets the export mark exactly the decisions it wrote as exported.
             "decision_id": latest_decision.id,
         })
     return rows

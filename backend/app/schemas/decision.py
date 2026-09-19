@@ -14,7 +14,6 @@ criteria change). So "create" here always means "record a new decision," never
  
 from datetime import datetime
 from pydantic import BaseModel
-from app.models import DecisionStatus
  
  
 class DecisionBase(BaseModel):
@@ -26,16 +25,16 @@ class DecisionBase(BaseModel):
     """
     application_id: int  # FK to Application — which application this decision is for
  
-    decision_status: DecisionStatus  # under_review / conditionally_accepted / accepted / rejected
+    # CHANGED: the decision in ASR's own words, e.g. "Firm Offer" or
+    # "Conditional Offer: Change application from CSC05 to CSC06" — stored as
+    # sent and exported unchanged.
+    decision_status: str
  
     # Optional context fields — not every decision needs all of these filled in
     decision_type: str | None = None  # e.g. "automated", "manual", "committee_vote" (free text, not an enum in models.py)
-    decision_reason: str | None = None  # e.g. "ranked #3, average 75.67" — can also hold a
-    # free-text committee vote summary like "2-1 majority to accept" (see committee-voting
-    # scope decision: votes aren't stored as structured per-member data, just this field)
     condition_text: str | None = None  # e.g. "conditional on final transcript"
- 
- 
+
+
 class DecisionCreate(DecisionBase):
     """
     What gets sent to record a new decision.

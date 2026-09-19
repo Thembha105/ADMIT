@@ -12,38 +12,40 @@ a new one, matching schemas/decision.py's design (no DecisionUpdate schema).
 """
  
 from datetime import datetime, timezone
-from app.models import AdmissionDecision, DecisionStatus
+from app.models import AdmissionDecision
 from app.services import audit_service
  
  
 def record_decision(
     db,
     application_id: int,
-    decision_status: DecisionStatus,
+    decision_status: str,
     decision_type: str | None,
-    decision_reason: str | None,
     condition_text: str | None,
     created_by: int,
 ) -> AdmissionDecision:
     """
-    Records the decision for an application. decision_reason is where a
-    committee vote summary lives as free text (e.g. "2-1 majority to accept").
+    Records the decision for an application.
 
-    CHANGED: an application now keeps exactly ONE decision row, updated in
-    place, instead of accumulating a row per re-evaluation. Before this, a few
-    threshold changes left a single student with a dozen rows, and the unique
-    constraint on application_id now enforces the one-row rule at the database
-    level — so inserting a second here would fail rather than duplicate.
+    CHANGED: decision_status is the decision in ASR's own words (e.g.
+    "Conditional Offer: Change application from CSC05 to CSC06"), stored as
+    given and exported unchanged. decision_reason has been removed.
+
+    An application keeps exactly ONE decision row, updated in place, instead
+    of accumulating a row per re-evaluation; the unique constraint on
+    application_id enforces this at the database level.
 
     The transition is not lost: every changed field is written to the audit
-    log with its old and new value, so "this was accepted last week and is
-    rejected now" stays answerable from AuditLog even though the decisions
-    table only carries current state.
+    log with its old and new value.
 
     exported_at is cleared whenever the status changes — the decision that was
     exported to ASR is no longer the decision this row holds, so keeping the
     old timestamp would claim the new status had already been sent.
     """
+    decision_status = (decision_status or "").strip()
+    if not decision_status:
+        raise ValueError("decision_status is required")
+
     decision = get_latest_decision(db, application_id)
 
     if decision is None:
@@ -51,7 +53,6 @@ def record_decision(
             application_id=application_id,
             decision_status=decision_status,
             decision_type=decision_type,
-            decision_reason=decision_reason,
             condition_text=condition_text,
             decision_date=datetime.now(timezone.utc),
         )
@@ -66,7 +67,6 @@ def record_decision(
     for field_name, new_value in {
         "decision_status": decision_status,
         "decision_type": decision_type,
-        "decision_reason": decision_reason,
         "condition_text": condition_text,
     }.items():
         old_value = getattr(decision, field_name)
@@ -169,7 +169,7 @@ def get_decision_history(db, application_id: int) -> list[AdmissionDecision]:
     return get_decisions_for_application(db, application_id)
 
 
-def get_program_decisions(db, program_id: int, status_filter: DecisionStatus | None = None) -> list[AdmissionDecision]:
+def get_program_decisions(db, program_id: int, status_filter: str | None = None) -> list[AdmissionDecision]:
     """
     Latest decision per application in a program, optionally filtered by
     status. Used by the export flow to review what's about to go out, and by
@@ -236,7 +236,7 @@ def _write_decision_workbook(rows: list[dict]):
     """
     Writes export rows to an in-memory workbook in ASR's exact layout: one
     sheet named "Decisions", the five ASR_DECISION_COLUMNS in order, and
-    nothing else — the rows' internal keys (decision_category, decision_id)
+    nothing else — the rows' internal key (decision_id)
     are not written.
 
     CHANGED: the header row is now always written, even with no rows. It used
@@ -330,10 +330,9 @@ def export_to_asr(db, program_id: int, exported_by: int) -> dict:
 def get_ranked_applicants_for_decision(db, program_id: int) -> list[dict]:
     """
     Ranked applicant list for the committee-review screen: name, average,
-    rank, current classification, and latest decision_reason if one exists.
+    rank and current classification.
     Combines ranking_service's classification with the human-readable fields
-    (name) and existing decision context the committee needs to actually
-    review a case, not just see a number.
+    (name) the committee needs to actually review a case, not just see a number.
     """
     from app.models import Application, Applicant
     from app.services import ranking_service
@@ -342,37 +341,14 @@ def get_ranked_applicants_for_decision(db, program_id: int) -> list[dict]:
     applicant_ids = [a.applicant_id for a in applications]
     ranked = ranking_service.rank_applicants(db, program_id, applicant_ids)
 
-    application_by_applicant = {a.applicant_id: a for a in applications}
-
-    # FIXED: this loop used to do db.get(Applicant, ...) AND
-    # get_latest_decision(db, ...) — a query per applicant — INSIDE this
-    # loop, i.e. two DB round trips per applicant instead of two total. The
-    # exact N+1 pattern Test 12 already found and fixed everywhere else in
-    # this file (see get_program_decisions, a few functions up, which
-    # already uses get_latest_decisions_bulk for this same reason) — this
-    # one function never got the same treatment, because nothing called it
-    # from a real page until now. Against real Supabase (~200ms/query, see
-    # latency_test.py), a few hundred applicants meant several hundred
-    # sequential round trips here — 30 to 100+ seconds — which from a
-    # browser looks exactly like a page that never finishes loading.
-    # Bulk-fetched below instead: 2 queries total, not 2 per applicant.
-    applicants_by_id = (
-        {a.id: a for a in db.query(Applicant).filter(Applicant.id.in_(applicant_ids)).all()}
-        if applicant_ids else {}
-    )
-    latest_by_application = get_latest_decisions_bulk(db, [a.id for a in applications])
-
     results = []
     for rank, entry in enumerate(ranked, start=1):
-        applicant = applicants_by_id.get(entry["applicant_id"])
-        application = application_by_applicant.get(entry["applicant_id"])
-        latest = latest_by_application.get(application.id) if application else None
+        applicant = db.get(Applicant, entry["applicant_id"])
         results.append({
             "applicant_id": entry["applicant_id"],
             "name": f"{applicant.first_name} {applicant.last_name}" if applicant else None,
             "average": entry["average"],
             "rank": rank,
             "status": entry["classification"],
-            "decision_reason": latest.decision_reason if latest else None,
         })
     return results

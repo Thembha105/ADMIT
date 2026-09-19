@@ -9,13 +9,16 @@ TESTING_STRATEGY.md's own "not yet covered" list, which named exactly
 this gap ("API/endpoint tests: status codes, auth gates, at the router
 level").
 
-Confirmed in openpyxl.load_workbook() is the ONLY file parser anywhere in
-this codebase — there is no CSV or PDF support despite two docstrings
-implying otherwise (marks.py's /import/uct docstring says "CSV/XLSX",
-mark_service.import_external_marks's says "manually-prepared CSV/xlsx").
-Every endpoint here either accepts a real .xlsx or fails — the question
-these tests answer is HOW it fails: cleanly (a generic message, no raw
-Python exception text reaching the client) or not.
+All four endpoints below now accept CSV as well as real .xlsx/.xls —
+imports.py's _load_as_workbook() and mark_service._read_marks_file() both
+try real Excel first (content decides, never the filename — see
+"lying_extension" below) and fall back to CSV. The two differ in how they
+validate an unrecognized shape: mark_service checks for one required
+column name; imports.py's CSV path checks that the sheet matches ANY of
+its four recognized shapes (ASR/UCTMarks/ITProcessing/Motivations), since
+a CSV is only ever one sheet and there's nothing else it could be if it
+matches none of them. Either way, garbage content is a clean rejection,
+not a silent no-op "success."
 
 Endpoints covered:
   - POST /api/imports/batch/{program_id}    — bundled ASR import, commits
@@ -26,8 +29,8 @@ Endpoints covered:
 Two architectural facts these tests pin down, since they explain why the
 failure MODE differs by endpoint even though the underlying cause (a bad
 file) is the same:
-  - imports.py's router does load_workbook() itself, wraps it in
-    try/except, and never lets a raw exception reach the client.
+  - imports.py's router does the file-loading itself (_load_as_workbook),
+    wraps it in try/except, and never lets a raw exception reach the client.
   - marks.py's router does NOT call load_workbook() — that happens
     inside mark_service.import_uct_marks()/import_external_marks()
     (the service layer). The router's own try/except still catches
@@ -70,6 +73,15 @@ def _valid_external_xlsx_bytes() -> bytes:
     return buf.getvalue()
 
 
+def _asr_csv_bytes(student_number: str) -> bytes:
+    """A minimal, correctly-shaped ASR CSV — matches _ASR_REQUIRED_HEADERS."""
+    return (
+        b"Application Number,Campus Id,Academic Program Code,Program Action,"
+        b"First Name,Last Name,Email Address,Academic Plan 1\n"
+        + f"1,{student_number},CSC3003S,APP,Test,CsvImport,test@example.com,SH001CSC05\n".encode()
+    )
+
+
 BAD_FILES = {
     "plain_text": (b"this is just a plain text file, not a spreadsheet at all", "notes.txt", "text/plain"),
     "pdf_content": (b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF", "transcript.pdf", "application/pdf"),
@@ -79,15 +91,6 @@ BAD_FILES = {
     # is garbage — proves the backend validates actual content, not the
     # filename a client (or a bypassed frontend check) happens to send.
     "lying_extension": (b"not actually an excel file", "looks_valid.xlsx", "application/octet-stream"),
-}
-
-# ADDED: the imports.py bundled-import endpoints have NOT been given CSV
-# support — that was deliberately scoped to the two standalone marks
-# endpoints only (see mark_service._read_marks_file). So real CSV content
-# is still a genuinely bad file for THOSE two endpoints specifically,
-# even though it's now valid for the marks-only endpoints below.
-IMPORTS_ONLY_BAD_FILES = {
-    "csv_content": (b"Student ID,CSC2001F,CSC2002S\nCSVTEST001,72,68\n", "marks.csv", "text/csv"),
 }
 
 
@@ -131,9 +134,9 @@ def test_import_batch_accepts_a_real_xlsx(client, program, make_applicant):
     assert body["marks_created"] >= 1
 
 
-@pytest.mark.parametrize("key", list(BAD_FILES.keys()) + list(IMPORTS_ONLY_BAD_FILES.keys()))
+@pytest.mark.parametrize("key", list(BAD_FILES.keys()))
 def test_import_batch_rejects_bad_files_cleanly(client, program, key):
-    content, filename, content_type = {**BAD_FILES, **IMPORTS_ONLY_BAD_FILES}[key]
+    content, filename, content_type = BAD_FILES[key]
     response = client.post(
         f"/api/imports/batch/{program.id}",
         files={"files": (filename, content, content_type)},
@@ -145,6 +148,58 @@ def test_import_batch_with_no_files_returns_400(client, program):
     """FastAPI's own File(...) requirement — no files attached at all."""
     response = client.post(f"/api/imports/batch/{program.id}", files={})
     assert response.status_code in (400, 422)
+
+
+# ══════════════════════════════════════════════════════════════════
+# CSV support — POST /api/imports/batch/{program_id}
+# ══════════════════════════════════════════════════════════════════
+
+def test_import_batch_accepts_a_real_csv(client, program):
+    response = client.post(
+        f"/api/imports/batch/{program.id}",
+        files={"files": ("asr.csv", _asr_csv_bytes("CSVASR001"), "text/csv")},
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["applicants_created"] == 1
+
+
+def test_import_batch_csv_wins_even_with_xlsx_filename(client, program):
+    """Content decides, not the filename — mirrors the marks-side test of the same name."""
+    response = client.post(
+        f"/api/imports/batch/{program.id}",
+        files={"files": ("actually_a_csv.xlsx", _asr_csv_bytes("CSVASR002"), "application/octet-stream")},
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["applicants_created"] == 1
+
+
+def test_import_batch_uct_marks_csv_also_works(client, program, make_applicant):
+    """
+    The bundled endpoint's CSV support isn't ASR-only — any of the four
+    recognized shapes works, since detection is header-based like every
+    other path in this file.
+    """
+    make_applicant("CSVUCT001")
+    csv_bytes = b"Student ID,CSC2001F,CSC2002S\nCSVUCT001,72,68\n"
+    response = client.post(
+        f"/api/imports/batch/{program.id}",
+        files={"files": ("marks.csv", csv_bytes, "text/csv")},
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["marks_created"] == 2
+
+
+def test_import_batch_rejects_unrecognized_csv_cleanly(client, program):
+    """
+    A real, valid CSV — just not shaped like any of the four recognized
+    types. Must be a clean rejection, not a false "success" with every
+    count at zero (see _load_as_workbook's header-detection safeguard).
+    """
+    response = client.post(
+        f"/api/imports/batch/{program.id}",
+        files={"files": ("mystery.csv", b"foo,bar,baz\n1,2,3\n", "text/csv")},
+    )
+    _assert_clean_failure(response)
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -160,12 +215,36 @@ def test_import_preview_accepts_a_real_xlsx(client, program):
     assert response.status_code == 200, response.text
 
 
-@pytest.mark.parametrize("key", list(BAD_FILES.keys()) + list(IMPORTS_ONLY_BAD_FILES.keys()))
+@pytest.mark.parametrize("key", list(BAD_FILES.keys()))
 def test_import_preview_rejects_bad_files_cleanly(client, program, key):
-    content, filename, content_type = {**BAD_FILES, **IMPORTS_ONLY_BAD_FILES}[key]
+    content, filename, content_type = BAD_FILES[key]
     response = client.post(
         f"/api/imports/preview/{program.id}",
         files={"files": (filename, content, content_type)},
+    )
+    _assert_clean_failure(response)
+
+
+# ══════════════════════════════════════════════════════════════════
+# CSV support — POST /api/imports/preview/{program_id}
+# ══════════════════════════════════════════════════════════════════
+
+def test_import_preview_accepts_a_real_csv(client, program):
+    response = client.post(
+        f"/api/imports/preview/{program.id}",
+        files={"files": ("asr.csv", _asr_csv_bytes("CSVASR003"), "text/csv")},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert len(body["sheets_detected"]) == 1
+    assert body["sheets_detected"][0]["type"] == "asr"
+    assert body["unrecognized_sheets"] == []
+
+
+def test_import_preview_rejects_unrecognized_csv_cleanly(client, program):
+    response = client.post(
+        f"/api/imports/preview/{program.id}",
+        files={"files": ("mystery.csv", b"foo,bar,baz\n1,2,3\n", "text/csv")},
     )
     _assert_clean_failure(response)
 
@@ -203,10 +282,9 @@ def test_marks_import_uct_rejects_bad_files_cleanly(client, key):
 
 
 # ══════════════════════════════════════════════════════════════════
-# CSV support — the standalone marks endpoints only (deliberately NOT
-# the bundled imports.py endpoints, which are unchanged — see
-# IMPORTS_ONLY_BAD_FILES above). This is what actually makes true the
-# claim both endpoint docstrings have always made ("CSV/XLSX").
+# CSV support — the standalone marks endpoints only. This is what
+# actually makes true the claim both endpoint docstrings have always
+# made ("CSV/XLSX").
 # ══════════════════════════════════════════════════════════════════
 
 def test_marks_import_uct_accepts_a_real_csv(client, make_applicant):

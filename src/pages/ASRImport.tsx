@@ -87,7 +87,7 @@ function ASRImport({ role }: ASRImportProps) {
   // checks the real filename extension and rejects anything else with a
   // clear message, satisfying the team's own stated requirement:
   // "File type must be validated as only excel type files accepted."
-  const ALLOWED_EXTENSIONS = [".xlsx", ".xls"];
+  const ALLOWED_EXTENSIONS = [".xlsx", ".xls", ".csv"];
 
   function isValidSpreadsheet(file: File): boolean {
     const name = file.name.toLowerCase();
@@ -106,7 +106,7 @@ function ASRImport({ role }: ASRImportProps) {
 
     if (invalidFiles.length > 0) {
       setError(
-        `${invalidFiles.map((f) => f.name).join(", ")} — only .xlsx or .xls files are accepted.`
+        `${invalidFiles.map((f) => f.name).join(", ")} — only .xlsx, .xls or .csv files are accepted.`
       );
       setSelectedFiles([]);
       event.target.value = ""; // reset input so the same bad file can be re-picked after fixing it
@@ -182,7 +182,7 @@ function ASRImport({ role }: ASRImportProps) {
         <div className="upload-box">
           <h2>Upload spreadsheet(s)</h2>
           <p>
-            Select one or more Excel files containing application records.
+            Select one or more Excel or CSV files containing application records.
           </p>
 
           {/* ADDED: shows which real programme the import will target,
@@ -206,7 +206,7 @@ function ASRImport({ role }: ASRImportProps) {
           {/* CHANGED: added `multiple` — original only allowed one file. */}
           <input
             type="file"
-            accept=".xlsx,.xls"
+            accept=".xlsx,.xls,.csv"
             multiple
             onChange={handleFileChange}
           />

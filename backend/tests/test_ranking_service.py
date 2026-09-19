@@ -201,7 +201,7 @@ def test_no_criteria_argument_looks_up_by_applicants_own_pathway(
     )
     criteria_service.create_criteria(
         db, program_id=program.id, source=ApplicantPathway.CSC06,
-        threshold_accept=50.0, threshold_reject=30.0,  # lenient
+        threshold_accept=60.0, threshold_reject=50.0,  # lenient, within MIN_REJECT_THRESHOLD (50)
         weighting_rules=None, created_by=admin_user.id,
     )
     applicant = make_applicant("RANK010", source=ApplicantPathway.CSC06)
@@ -275,7 +275,7 @@ def test_rank_applicants_uses_each_applicants_own_pathway_criteria(
     )
     criteria_service.create_criteria(
         db, program_id=program.id, source=ApplicantPathway.CSC06,
-        threshold_accept=50.0, threshold_reject=30.0,
+        threshold_accept=60.0, threshold_reject=50.0,  # lenient, within MIN_REJECT_THRESHOLD (50)
         weighting_rules=None, created_by=admin_user.id,
     )
     csc05_applicant = make_applicant("RANK016", source=ApplicantPathway.CSC05)

@@ -142,3 +142,35 @@ def test_query_count_does_not_scale_with_applicant_count(
         f"Expected a small, roughly-constant query count, got {query_count} "
         f"for 40 applicants — looks like the N+1 pattern is back"
     )
+
+def test_record_decision_logs_the_status_change(db, admin_user, make_applicant, make_application):
+    from app.models import AuditLog, DecisionStatus
+
+    applicant = make_applicant("AUDITDEC001")
+    application = make_application(applicant)
+
+    decision_service.record_decision(
+        db, application.id, DecisionStatus.ACCEPTED,
+        "automated", "strong average", None, admin_user.id,
+    )
+
+    logs = db.query(AuditLog).filter_by(table_name="AdmissionDecision").all()
+    assert any(l.field_changed == "create" and l.new_value == "DecisionStatus.ACCEPTED" for l in logs)
+
+
+def test_export_to_asr_marks_decisions_exported(
+    db, program, admin_user, make_applicant, make_application, make_mark
+):
+    from app.models import DecisionStatus
+
+    applicant = make_applicant("EXPORT001")
+    application = make_application(applicant)
+    decision_service.record_decision(
+        db, application.id, DecisionStatus.ACCEPTED, "automated", "test", None, admin_user.id,
+    )
+
+    result = decision_service.export_to_asr(db, program.id, admin_user.id)
+
+    assert result["exported_count"] == 1
+    decision = decision_service.get_latest_decision(db, application.id)
+    assert decision.exported_at is not None

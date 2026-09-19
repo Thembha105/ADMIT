@@ -15,8 +15,11 @@ Requires: import_service with import_snapshot() and related functions.
 """
 
 import logging
+from io import BytesIO, StringIO
+import csv as csv_module
 
 from fastapi import APIRouter, Depends, File, UploadFile, HTTPException, status
+from openpyxl import Workbook, load_workbook
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -31,6 +34,66 @@ from app.schemas.import_Batch import ImportBatchResponse
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/imports", tags=["imports"])
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# ADDED: accepts CSV as well as real .xlsx/.xls — module level, not nested
+# in either endpoint below, since BOTH import_batch and preview_import call it.
+# ════════════════════════════════════════════════════════════════════════════
+
+def _load_as_workbook(filename: str, file_bytes: bytes):
+    """
+    Loads an uploaded file as an openpyxl Workbook, accepting either a real
+    .xlsx/.xls file OR a CSV — mirrors mark_service._read_marks_file's
+    approach for the standalone marks endpoints (tries real Excel first
+    regardless of what the filename claims, since a client's extension is
+    not proof of content — see test_upload_file_types.py's "lying_extension"
+    case — falls back to CSV only if that fails).
+
+    A CSV has no concept of multiple sheets, so it's wrapped as a
+    single-sheet Workbook. import_snapshot()/preview_import() don't need to
+    know or care that a file started life as CSV — sheet-type detection
+    reads headers, not sheet names or file extensions (see
+    test_detects_asr_data_regardless_of_sheet_name), so the wrapped sheet is
+    detected exactly like any other single-sheet upload.
+
+    Unlike a real .xlsx (which can legitimately contain a MIX of recognized
+    and unrecognized sheets — e.g. a bundled workbook with an extra "Notes"
+    tab), a CSV can only ever be ONE sheet. If that one sheet doesn't match
+    any recognized shape (ASR/UCTMarks/ITProcessing/Motivations), there is
+    nothing else it could be, so it's rejected here rather than silently
+    accepted as a no-op success — same reasoning as mark_service's
+    required_header check: a silent no-op success is a worse failure mode
+    than a clear rejection.
+    """
+    try:
+        return load_workbook(BytesIO(file_bytes), data_only=True)
+    except Exception:
+        pass  # not a valid Excel file — try CSV next, don't give up yet
+
+    try:
+        # utf-8-sig strips a BOM if present — common in CSVs exported from
+        # Excel on Windows (same reasoning as mark_service._read_marks_file).
+        text = file_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise ValueError(f"Could not read '{filename}' as a valid Excel or CSV file.")
+
+    rows = list(csv_module.reader(StringIO(text)))
+    if not rows:
+        raise ValueError(f"'{filename}' is empty.")
+
+    if import_service._detect_sheet_type(set(rows[0]), filename) is None:
+        raise ValueError(
+            f"Could not recognize '{filename}' as an ASR, UCT marks, IT "
+            f"processing, or motivations file — check its header row."
+        )
+
+    wb = Workbook()
+    ws = wb.active
+    for row in rows:
+        ws.append(row)
+    return wb
+
 
 # ════════════════════════════════════════════════════════════════════════════
 # READ - List past imports (import history)
@@ -91,6 +154,12 @@ def import_batch(
     3. A bundled HonoursApplicationProcessing workbook containing several
        of the above as separate sheets
 
+    CSV is also accepted per-file (see _load_as_workbook above) — but since
+    a CSV can only ever represent one sheet, a single combined CSV can't
+    replace a bundled multi-sheet workbook. Upload one CSV per sheet type
+    instead (e.g. an ASR CSV and a UCTMarks CSV as two separate files in
+    the same request) if not using a real .xlsx.
+
     Flow (handled by import_service):
     1. Detect sheet types (ASR, UCTMarks, ITApplicationProcessing, Motivations)
     2. Parse each sheet
@@ -110,15 +179,12 @@ def import_batch(
     if not files:
         raise HTTPException(status_code=400, detail="No files provided")
 
-    from io import BytesIO
-    from openpyxl import load_workbook
-
     try:
         # Convert each upload into (filename, Workbook) — the shape
         # import_snapshot() actually expects. UploadFile.file is a
         # SpooledTemporaryFile; .read() gives the raw bytes.
         workbooks = [
-            (f.filename, load_workbook(BytesIO(f.file.read()), data_only=True))
+            (f.filename, _load_as_workbook(f.filename, f.file.read()))
             for f in files
         ]
 
@@ -227,12 +293,9 @@ def preview_import(
     if not files:
         raise HTTPException(status_code=400, detail="No files provided")
 
-    from io import BytesIO
-    from openpyxl import load_workbook
-
     try:
         workbooks = [
-            (f.filename, load_workbook(BytesIO(f.file.read()), data_only=True))
+            (f.filename, _load_as_workbook(f.filename, f.file.read()))
             for f in files
         ]
         preview = import_service.preview_import(

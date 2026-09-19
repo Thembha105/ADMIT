@@ -2,7 +2,6 @@ import { useState, useEffect } from "react";
 import "../index.css";
 import Sidebar from "../components/Sidebar";
 import type { Role } from "../types";
-// ADDED: shared API client, same one Login/ASRImport/Applicants use.
 import { apiFetch, ApiError } from "../api/client";
 
 interface DashboardProps {

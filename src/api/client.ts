@@ -176,6 +176,36 @@ export async function apiUpload<T>(
 // filename the backend suggested via Content-Disposition, so the caller can
 // trigger a real browser "Save As" for it.
 
+// ADDED: reads the filename out of a Content-Disposition header.
+//
+// The old one-line regex stopped at the first space, and the Decisions export
+// is now named the way ASR names it — "Decisions - 2026-09-19.xlsx". Worse,
+// for any name containing a space the backend (Starlette's FileResponse)
+// sends the RFC 5987 form instead of a quoted one:
+//
+//   attachment; filename*=utf-8''Decisions%20-%202026-09-19.xlsx
+//
+// which the old regex turned into "*=utf-8''Decisions%20-%202026-09-19.xlsx".
+// The encoded form is preferred when present, then a quoted name, then a bare one.
+export function parseContentDispositionFilename(header: string): string | null {
+  const encoded = header.match(/filename\*\s*=\s*(?:[\w-]+)''([^;]+)/i);
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded[1].trim());
+    } catch {
+      // Malformed percent-encoding — fall through to the plain forms.
+    }
+  }
+
+  const quoted = header.match(/filename\s*=\s*"([^"]+)"/i);
+  if (quoted) return quoted[1];
+
+  const bare = header.match(/filename\s*=\s*([^;]+)/i);
+  if (bare) return bare[1].trim();
+
+  return null;
+}
+
 export async function apiDownload(
   path: string
 ): Promise<{ blob: Blob; filename: string }> {
@@ -206,8 +236,7 @@ export async function apiDownload(
   }
 
   const disposition = response.headers.get("Content-Disposition") || "";
-  const match = disposition.match(/filename="?([^"; ]+)"?/);
-  const filename = match ? match[1] : "download.xlsx";
+  const filename = parseContentDispositionFilename(disposition) ?? "download.xlsx";
 
   const blob = await response.blob();
   return { blob, filename };

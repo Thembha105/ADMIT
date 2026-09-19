@@ -44,12 +44,29 @@ def get_all_criteria(db, program_id: int) -> list[Criteria]:
     return db.query(Criteria).filter_by(program_id=program_id).order_by(Criteria.source).all()
 
 
+# ADDED: the allowed threshold range. An accept threshold above 100% can never
+# be reached, and a reject threshold below 50% is outside what the programme
+# will set. Mirrored as constants on the Criteria page, which checks the same
+# limits before saving — enforcing them here too means a request made straight
+# to the API can't bypass them.
+MAX_ACCEPT_THRESHOLD = 100.0
+MIN_REJECT_THRESHOLD = 50.0
+
+
 def validate_criteria(threshold_accept: float, threshold_reject: float) -> None:
     """
     Raises ValueError if the thresholds don't make sense together.
     Called by both create_criteria and update_criteria so the same rule
     can't be bypassed by going through one path but not the other.
     """
+    if threshold_accept > MAX_ACCEPT_THRESHOLD:
+        raise ValueError(
+            f"threshold_accept ({threshold_accept}) cannot be more than {MAX_ACCEPT_THRESHOLD:g}."
+        )
+    if threshold_reject < MIN_REJECT_THRESHOLD:
+        raise ValueError(
+            f"threshold_reject ({threshold_reject}) cannot be lower than {MIN_REJECT_THRESHOLD:g}."
+        )
     if threshold_reject >= threshold_accept:
         raise ValueError(
             f"threshold_reject ({threshold_reject}) must be lower than "

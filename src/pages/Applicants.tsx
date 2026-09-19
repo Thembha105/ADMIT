@@ -55,15 +55,13 @@ const PATHWAYS = [
 ];
 
 function Applicants({ role }: ApplicantsProps) {
-  // ADDED: real data state, replacing the hardcoded APPLICANTS array.
+  
   const [applicants, setApplicants] = useState<ApplicantRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  // ADDED: the list endpoint is scoped per programme, so the page has to
-  // know which one. Same approach ASRImport uses — fetch the real list and
-  // default to the first, rather than hardcoding program_id = 1.
-  const [programId, setProgramId] = useState<number | null>(null);
+  // the list endpoint is scoped per programme, so the page has to know which one. 
+
 
   const [searchApplicant, setSearchApplicant] = useState("");
   const [activeStatuses, setActiveStatuses] = useState<string[]>([]);
@@ -89,7 +87,7 @@ function Applicants({ role }: ApplicantsProps) {
         }
 
         const firstProgramId = programs[0].id;
-        setProgramId(firstProgramId);
+      
 
         const rows = await apiFetch<ApplicantRow[]>(`/applicants/list/${firstProgramId}`);
         if (cancelled) return;

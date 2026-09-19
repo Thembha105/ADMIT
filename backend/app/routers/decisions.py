@@ -245,10 +245,13 @@ def download_decision_export(
     try:
         file_path = decision_service.get_export_file_path(db, program_id)
         if os.path.exists(file_path):
+            # CHANGED: saved under ASR's own filename ("Decisions -
+            # YYYY-MM-DD.xlsx") rather than the on-disk name, which keeps the
+            # programme code only so same-day exports don't overwrite each other.
             return FileResponse(
                 file_path,
                 media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                filename=os.path.basename(file_path),
+                filename=decision_service.get_export_download_name(),
             )
 
         buffer, filename = decision_service.build_decision_export_workbook(db, program_id)
@@ -260,6 +263,55 @@ def download_decision_export(
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# READ - The rows the export would write, for the Decisions page
+# ════════════════════════════════════════════════════════════════════════════
+
+@router.get("/export/{program_id}/preview")
+def preview_decision_export(
+    program_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(require_permission("view_all")),
+):
+    """
+    ADDED: exactly the rows the Decisions export writes, in ASR's format —
+    what the Decisions page table displays.
+
+    The page and the spreadsheet both come from
+    application_service.export_decision_list(), so what a convener sees on the
+    page is, row for row and word for word, what ASR receives:
+
+    [
+      {
+        "Campus Id": "NKSMZW005",
+        "Academic Plan": "SH001CSC05",
+        "Last Name": "Nkosi",
+        "First Name": "Mzwandile",
+        "Decision": "Conditional Offer",
+        "decision_category": "Conditional Offer"
+      },
+      ...
+    ]
+
+    decision_category is the Decision without any qualifier text, so the page
+    can filter "Conditional Offer" to include "Conditional Offer: Change
+    application from CSC05 to CSC06". It is not written to the file.
+
+    Read-only and side-effect free: nothing is marked exported. Open to every
+    role that can see the Decisions page, unlike the export itself.
+    """
+    from app.services import application_service
+
+    try:
+        rows = application_service.export_decision_list(db, program_id)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Preview failed: {str(e)}")
+
+    # decision_id is an internal key used to mark exported decisions — not
+    # something the page needs.
+    return [{k: v for k, v in row.items() if k != "decision_id"} for row in rows]
 
 
 # ════════════════════════════════════════════════════════════════════════════

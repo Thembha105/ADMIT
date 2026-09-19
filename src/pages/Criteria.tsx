@@ -3,10 +3,10 @@ import "../index.css";
 import Sidebar from "../components/Sidebar";
 import type { Role } from "../types";
 import { canEditCriteria, canViewCriteria } from "../types";
-// ADDED: shared API client, same one every other wired page uses.
+// shared API client, same one every other wired page uses.
 import { apiFetch, ApiError } from "../api/client";
 
-// ADDED: matches GET /api/criteria/{program_id}, one row per pathway.
+//  matches to GET /api/criteria/{program_id}, one row per pathway.
 interface CriteriaRow {
   id: number;
   program_id: number;
@@ -22,9 +22,8 @@ interface Program {
   code: string;
 }
 
-// ADDED: matches GET /api/criteria/{program_id}/{source}/qualification-summary —
-// how many of THIS pathway's applicants fall each side of the thresholds that
-// are actually saved right now.
+
+// how many of THIS pathway's applicants fall each side of the thresholds that are actually saved right now.
 interface QualificationSummary {
   source: string;
   threshold_accept: number;
@@ -40,13 +39,14 @@ interface CriteriaProps {
   role: Role;
 }
 
-// CHANGED: was DEFAULT_CRITERIA, a hardcoded local object with fake
-// starting numbers (82/70, 75/65). There is no meaningful "default" — a
-// programme either has criteria set on the backend or it doesn't, and the
-// page now reflects whichever is actually true.
+
+//max and min settings of threshold
+const MAX_ACCEPT_THRESHOLD = 100;
+const MIN_REJECT_THRESHOLD = 50;
+
 const PATHWAYS: { value: "csc05" | "csc06"; label: string }[] = [
-  { value: "csc05", label: "CSC05 — Internal Students" },
-  { value: "csc06", label: "CSC06 — External Students" },
+  { value: "csc05", label: "CSC05 - Internal Students" },
+  { value: "csc06", label: "CSC06 - External Students" },
 ];
 
 function Criteria({ role }: CriteriaProps) {
@@ -55,24 +55,21 @@ function Criteria({ role }: CriteriaProps) {
 
   const [programId, setProgramId] = useState<number | null>(null);
 
-  // The real criteria rows as last fetched/saved from the backend — the
-  // source of truth for what's "Current".
+  // The real criteria rows as last fetched/saved from the backend the source of truth for what's "Current".
   const [criteriaRows, setCriteriaRows] = useState<Record<string, CriteriaRow | null>>({
     csc05: null,
     csc06: null,
   });
 
-  // Editable draft values per pathway, separate from criteriaRows so typing
-  // in the form doesn't change what "Current Criteria" displays until Save
-  // actually succeeds.
+  // Editable draft values per pathway
   const [drafts, setDrafts] = useState<Record<string, { accept: string; reject: string }>>({
     csc05: { accept: "", reject: "" },
     csc06: { accept: "", reject: "" },
   });
 
-  // ADDED: per-pathway qualifying counts, fetched alongside the criteria and
-  // refreshed after every successful save so the numbers always reflect the
-  // thresholds currently stored, not the ones being typed.
+  /* Per-pathway qualifying counts, fetched alongside the criteria and
+   refreshed after every successful save so the numbers always reflect the
+   thresholds currently stored, not the ones being typed.*/
   const [summaries, setSummaries] = useState<Record<string, QualificationSummary | null>>({
     csc05: null,
     csc06: null,
@@ -82,12 +79,12 @@ function Criteria({ role }: CriteriaProps) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveMessage, setSaveMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
-  // Which pathway is mid-save, so only that button shows "Saving..." — not both.
+  // Which pathway is mid-save, so only that button pressed shows "Saving..." 
   const [saving, setSaving] = useState<string | null>(null);
 
-  // ADDED: fetches one pathway's qualifying counts. A 404 means that pathway
-  // has no criteria saved yet, which is a normal state (the card shows the
-  // "not set" message instead), so it clears the counts rather than erroring.
+  /*fetches one pathway's qualifying counts. A 404 means that pathway
+   has no criteria saved yet, which is a normal state (the card shows the
+   "not set" message instead), so it clears the counts rather than erroring.*/
   async function refreshSummary(id: number, pathway: string) {
     try {
       const summary = await apiFetch<QualificationSummary>(
@@ -120,8 +117,7 @@ function Criteria({ role }: CriteriaProps) {
         const firstProgramId = programs[0].id;
         setProgramId(firstProgramId);
 
-        // Single call returns BOTH pathways' rows — see routers/criteria.py's
-        // list_criteria, built specifically so this page doesn't need two requests.
+        // Single call returns BOTH pathways' rows 
         const rows = await apiFetch<CriteriaRow[]>(`/criteria/${firstProgramId}`);
         if (cancelled) return;
 
@@ -167,12 +163,10 @@ function Criteria({ role }: CriteriaProps) {
     }));
   }
 
-  // CHANGED: this used to just set local state and show a message — nothing
-  // ever reached the backend, so refreshing the page silently discarded
-  // every "saved" change. It now calls the real endpoint, and distinguishes
-  // creating a pathway's criteria for the first time (POST) from updating
-  // one that already exists (PATCH) — a new programme has neither pathway
-  // set yet, so both cases are real.
+  /*calls the real endpoint, and distinguishes
+   creating a pathway's criteria for the first time (POST) from updating
+   one that already exists (PATCH) — a new programme has neither pathway
+  set yet, so both cases are real.*/
   async function handleSave(pathway: "csc05" | "csc06") {
     if (!isEditor || programId === null) return;
 
@@ -180,8 +174,22 @@ function Criteria({ role }: CriteriaProps) {
     const accept = Number(draft.accept);
     const reject = Number(draft.reject);
 
-    if (Number.isNaN(accept) || Number.isNaN(reject)) {
+    if (draft.accept.trim() === "" || draft.reject.trim() === "" ||
+        Number.isNaN(accept) || Number.isNaN(reject)) {
       setErrorMessage("Thresholds must be numbers.");
+      setTimeout(() => setErrorMessage(""), 3000);
+      return;
+    }
+    /* the allowed range. The input boxes' min/max only limit the
+     spinner arrows  a typed value can still go past them, so the range is
+    checked here before anything is sent (and again on the backend).*/
+    if (accept > MAX_ACCEPT_THRESHOLD) {
+      setErrorMessage(`Accept threshold cannot be more than ${MAX_ACCEPT_THRESHOLD}%.`);
+      setTimeout(() => setErrorMessage(""), 3000);
+      return;
+    }
+    if (reject < MIN_REJECT_THRESHOLD) {
+      setErrorMessage(`Reject threshold cannot be lower than ${MIN_REJECT_THRESHOLD}%.`);
       setTimeout(() => setErrorMessage(""), 3000);
       return;
     }
@@ -199,9 +207,9 @@ function Criteria({ role }: CriteriaProps) {
       let updated: CriteriaRow;
 
       if (existing) {
-        // Only the fields that actually changed are sent — CriteriaUpdate
-        // now supports true partial updates (see schemas/criteria.py), so
-        // there's no need to resend both thresholds every time.
+        /* Only the fields that actually changed are sent. CriteriaUpdate
+         now supports true partial updates (see schemas/criteria.py), so
+         there's no need to resend both thresholds every time.*/
         const body: Record<string, number> = {};
         if (accept !== existing.threshold_accept) body.threshold_accept = accept;
         if (reject !== existing.threshold_reject) body.threshold_reject = reject;
@@ -231,15 +239,12 @@ function Criteria({ role }: CriteriaProps) {
       }
 
       setCriteriaRows((current) => ({ ...current, [pathway]: updated }));
-      // ADDED: the save just re-evaluated this pathway on the backend, so the
-      // qualifying counts below are now stale — refetch them for this pathway
-      // only (the other pathway's applicants were deliberately untouched).
       await refreshSummary(programId, pathway);
-      // CHANGED: mentions recalculation explicitly. A threshold change
-      // genuinely re-evaluates every application on this pathway on the
-      // backend (criteria_service.recalculate_all_decisions) — the old
-      // message ("saved successfully!") didn't say that, and it matters:
-      // this isn't a cosmetic save, it can change real decisions.
+      /* mentions recalculation explicitly. A threshold change
+       genuinely re-evaluates every application on this pathway on the
+       backend (criteria_service.recalculate_all_decisions) — the old
+       message ("saved successfully!") didn't say that, and it matters:
+       this isn't a cosmetic save, it can change real decisions.*/
       setSaveMessage(
         `${pathway.toUpperCase()} criteria saved. Applications on this pathway have been re-evaluated.`
       );
@@ -272,9 +277,6 @@ function Criteria({ role }: CriteriaProps) {
             <p className="page-subheader">Honours Admissions</p>
             <h1>Admissions Criteria</h1>
           </div>
-          <div className="permission-denied">
-            <p>You don't have permission to view admissions criteria.</p>
-          </div>
         </main>
       </div>
     );
@@ -302,43 +304,38 @@ function Criteria({ role }: CriteriaProps) {
                 <p className="threshold-value">{existing.threshold_reject}%</p>
               </div>
 
-              {/* ADDED: how many of THIS pathway's applicants actually fall
-                  each side of the thresholds above, as they stand now. */}
+              {/* how many of THIS pathway's applicants actually fall
+                each side of the thresholds above, as they stand now. */}
               {summary && (
                 <>
-                  <div className="threshold-item">
-                    <label>Qualify to Accept:</label>
-                    <p className="threshold-value">
-                      {summary.accept_count} of {summary.applicants_total} applicants
-                    </p>
-                  </div>
+                  {/* Between the reject and accept thresholds. */}
                   <div className="threshold-item">
                     <label>Borderline (committee review):</label>
                     <p className="threshold-value">
                       {summary.borderline_count} of {summary.applicants_total} applicants
                     </p>
                   </div>
+                  {/* At or above the accept threshold. */}
+                  <div className="threshold-item">
+                    <label>Qualify to Accept:</label>
+                    <p className="threshold-value">
+                      {summary.accept_count} of {summary.applicants_total} applicants
+                    </p>
+                  </div>
+                  {/* At or below the reject threshold. */}
                   <div className="threshold-item">
                     <label>Qualify to Reject:</label>
                     <p className="threshold-value">
                       {summary.reject_count} of {summary.applicants_total} applicants
                     </p>
                   </div>
-                  {summary.not_yet_ranked_count > 0 && (
-                    <div className="threshold-item">
-                      <label>Not yet rankable (no verified marks):</label>
-                      <p className="threshold-value">
-                        {summary.not_yet_ranked_count} of {summary.applicants_total} applicants
-                      </p>
-                    </div>
-                  )}
                 </>
               )}
             </div>
           ) : (
-            // ADDED: a pathway with no criteria yet is a real, valid state
-            // now (e.g. a brand new programme) — not something the old
-            // hardcoded defaults could ever show.
+            /*A pathway with no criteria yet is a real, valid state
+            now (e.g. a brand new programme) — not something the old
+             hardcoded defaults could ever show.*/
             <p>No criteria set yet for this pathway.</p>
           )}
         </div>
@@ -352,8 +349,8 @@ function Criteria({ role }: CriteriaProps) {
                 <input
                   id={`${pathway}-accept-threshold`}
                   type="number"
-                  min="0"
-                  max="100"
+                  min={MIN_REJECT_THRESHOLD}
+                  max={MAX_ACCEPT_THRESHOLD}
                   value={draft.accept}
                   onChange={(e) => updateDraft(pathway, "accept", e.target.value)}
                   className="form-input"
@@ -365,8 +362,8 @@ function Criteria({ role }: CriteriaProps) {
                 <input
                   id={`${pathway}-reject-threshold`}
                   type="number"
-                  min="0"
-                  max="100"
+                  min={MIN_REJECT_THRESHOLD}
+                  max={MAX_ACCEPT_THRESHOLD}
                   value={draft.reject}
                   onChange={(e) => updateDraft(pathway, "reject", e.target.value)}
                   className="form-input"

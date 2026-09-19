@@ -12,12 +12,18 @@ Read-only. Gated on "view_all", which every role holds — the dashboard is
 the landing page after login for admin, convener, and committee alike.
 """
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import require_permission
 from app.services import stats_service
+
+# ADDED: matches the pattern already in imports.py — see the except block
+# below for why raw exception text no longer reaches the client.
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/stats", tags=["stats"])
 
@@ -51,5 +57,9 @@ def get_program_stats(
     """
     try:
         return stats_service.get_program_stats(db, program_id)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to load statistics: {str(e)}")
+    except Exception:
+        logger.exception("Dashboard statistics query failed (program_id=%s)", program_id)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not load statistics. Please try again.",
+        )

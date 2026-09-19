@@ -8,6 +8,8 @@ Admin exports finalized decisions back to ASR system.
 Requires: decision_service with read/write/export functions.
 """
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.orm import Session
@@ -17,6 +19,10 @@ from app.dependencies import get_current_user, require_permission
 from app.models import UserRole, DecisionStatus
 from app.services import decision_service, audit_service
 from app.schemas.decision import DecisionCreate, DecisionResponse
+
+# ADDED: matches the pattern already in imports.py — see the except blocks
+# below for why raw exception text no longer reaches the client.
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/decisions", tags=["decisions"])
 
@@ -105,8 +111,12 @@ def get_program_decisions(
             status_filter=status_filter,
         )
         return decisions
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Fetch failed: {str(e)}")
+    except Exception:
+        logger.exception("Fetching program decisions failed (program_id=%s)", program_id)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not load decisions. Please try again.",
+        )
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -160,9 +170,13 @@ def create_decision(
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
+    except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Decision creation failed: {str(e)}")
+        logger.exception("Decision creation failed (application_id=%s)", data.application_id)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not record the decision. Please try again.",
+        )
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -211,9 +225,13 @@ def export_decisions(
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
+    except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Export failed: {str(e)}")
+        logger.exception("Decision export failed (program_id=%s)", program_id)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not export decisions. Please try again.",
+        )
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -252,8 +270,12 @@ def download_decision_export(
             )
 
         buffer, filename = decision_service.build_decision_export_workbook(db, program_id)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Download failed: {str(e)}")
+    except Exception:
+        logger.exception("Decision export download failed (program_id=%s)", program_id)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not download the decisions export. Please try again.",
+        )
 
     return StreamingResponse(
         buffer,
@@ -307,5 +329,9 @@ def get_ranked_applicants_for_decision(
     try:
         applicants = decision_service.get_ranked_applicants_for_decision(db, program_id)
         return applicants
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Ranking fetch failed: {str(e)}")
+    except Exception:
+        logger.exception("Ranked-applicants fetch failed (program_id=%s)", program_id)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not load ranked applicants. Please try again.",
+        )

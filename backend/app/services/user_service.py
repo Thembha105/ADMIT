@@ -41,7 +41,11 @@ PERMISSIONS: dict[UserRole, set[str]] = {
         "set_criteria",
         "verify_mark",
         "record_decision",   # decide/override directly — authoritative, closes voting
-        "export_decisions",
+        # REMOVED: "export_decisions" — team decided export is admin-only.
+        # Decisions.tsx already hid the export button from conveners; this
+        # closes the matching gap on the backend, so a convener can no
+        # longer reach POST /api/decisions/export/{program_id} directly
+        # (curl/Postman/devtools) even though the UI never offered it.
         "view_all",
     },
     UserRole.COMMITTEE_MEMBER: {

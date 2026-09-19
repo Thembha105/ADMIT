@@ -9,6 +9,8 @@ Used for compliance, debugging, and understanding decision history.
 Requires: audit_service with query functions.
 """
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from datetime import datetime
@@ -17,6 +19,10 @@ from app.database import get_db
 from app.dependencies import get_current_user, require_permission
 from app.models import UserRole
 from app.services import audit_service
+
+# ADDED: matches the pattern already in imports.py — see the except blocks
+# below for why raw exception text no longer reaches the client.
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/audit", tags=["audit"])
 
@@ -83,8 +89,12 @@ def list_audit_logs(
             limit=limit,
         )
         return logs
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Query failed: {str(e)}")
+    except Exception:
+        logger.exception("Audit log query failed (table_name=%s, record_id=%s)", table_name, record_id)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not load audit logs. Please try again.",
+        )
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -117,8 +127,12 @@ def get_audit_statistics(
     try:
         stats = audit_service.get_audit_statistics(db)
         return stats
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Query failed: {str(e)}")
+    except Exception:
+        logger.exception("Audit statistics query failed")
+        raise HTTPException(
+            status_code=500,
+            detail="Could not load audit statistics. Please try again.",
+        )
 
 
 
@@ -165,8 +179,12 @@ def get_record_history(
     try:
         history = audit_service.get_record_history(db, table_name, record_id)
         return history
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Query failed: {str(e)}")
+    except Exception:
+        logger.exception("Record history query failed (table_name=%s, record_id=%s)", table_name, record_id)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not load the record history. Please try again.",
+        )
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -219,8 +237,12 @@ def get_user_activity(
             end_date=end_date,
         )
         return activity
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Query failed: {str(e)}")
+    except Exception:
+        logger.exception("User activity summary query failed (user_id=%s)", user_id)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not load user activity. Please try again.",
+        )
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -265,5 +287,9 @@ def export_audit_log(
             end_date=end_date,
         )
         return export_result
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Export failed: {str(e)}")
+    except Exception:
+        logger.exception("Audit log export failed")
+        raise HTTPException(
+            status_code=500,
+            detail="Could not export the audit log. Please try again.",
+        )

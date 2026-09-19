@@ -11,6 +11,8 @@ were ones inserted directly into the database. This router is what makes
 account creation possible from the frontend at all.
 """
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
@@ -19,6 +21,14 @@ from app.dependencies import require_permission
 from app.models import UserRole
 from app.services import user_service
 from app.schemas.user import UserCreate, UserUpdate, UserResponse
+
+# ADDED: matches the pattern already in imports.py — see the except blocks
+# below for why raw exception text no longer reaches the client. Worth
+# being extra careful here specifically: user_service.create_user() takes
+# a plaintext password, so nothing about that value should ever land in a
+# log line — only non-sensitive identifiers (email, user_id) are logged
+# below, never data or password.
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/users", tags=["users"])
 
@@ -71,9 +81,13 @@ def create_user(
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
+    except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Creation failed: {str(e)}")
+        logger.exception("User creation failed (email=%s)", data.email)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not create the user account. Please try again.",
+        )
 
 
 @router.patch("/{user_id}", response_model=UserResponse)
@@ -103,6 +117,10 @@ def update_user(
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
+    except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Update failed: {str(e)}")
+        logger.exception("User update failed (user_id=%s)", user_id)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not update the user account. Please try again.",
+        )

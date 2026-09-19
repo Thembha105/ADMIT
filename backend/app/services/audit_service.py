@@ -234,8 +234,17 @@ def get_record_history(db, table_name: str, record_id: int) -> list[dict]:
 
 
 def get_user_activity_summary(db, user_id: int, start_date: datetime | None = None, end_date: datetime | None = None) -> dict:
-    """ADDED — backs GET /api/audit/user/{user_id}/activity."""
-    return db.get(Application, application_id)
+    """
+    ADDED — backs GET /api/audit/user/{user_id}/activity.
+
+    FIXED: this function previously opened with `return db.get(Application,
+    application_id)` — dead-on-arrival: `Application` isn't imported in this
+    file and `application_id` doesn't exist in this function's scope, so
+    every call raised NameError before reaching any real logic. The return
+    statement below also referenced an undefined `user` variable (never
+    fetched anywhere in this function) — that fetch is added here.
+    """
+    user = db.get(User, user_id)
 
     q = db.query(AuditLog).filter(AuditLog.user_id == user_id)
     if start_date is not None:

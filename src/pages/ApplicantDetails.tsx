@@ -5,12 +5,7 @@ import Sidebar from "../components/Sidebar";
 import type { Role } from "../types";
 import { apiFetch, ApiError } from "../api/client";
 
-// ══════════════════════════════════════════════════════════════════
-// Types — matching real backend response shapes, not invented fields.
-// The old version had `citizenship`, hardcoded course columns, and a
-// fabricated transcript filename — none of which exist on the backend.
-// ══════════════════════════════════════════════════════════════════
-
+//Applicant detail fields
 interface ApplicantFull {
   id: number;
   student_number: string;
@@ -23,9 +18,7 @@ interface ApplicantFull {
   motivation_included_in_review: boolean;
 }
 
-// Comes from the same composite list endpoint Applicants.tsx already uses —
-// reused here rather than building a second endpoint, since it already
-// carries application_id, average, and status in one call.
+// Reusese list endpoint Applicants.tsx already uses 
 interface ApplicantListRow {
   id: number;
   student_number: string;
@@ -78,9 +71,8 @@ interface ApplicantDetailsProps {
   role: Role;
 }
 
-// Mirrors ranking_service.classify_applicant's own logic exactly, so the
-// page never disagrees with what the backend would compute. Kept as a pure
-// function so it's easy to verify against that source.
+// Mirrors ranking_service.classify_applicant's own logic exactly,
+//  so page doesnt disagree with what backend computes
 function classify(
   average: number | null,
   criteria: CriteriaRow | null
@@ -95,7 +87,7 @@ function classify(
 function ApplicantDetails({ role }: ApplicantDetailsProps) {
   const { campusID } = useParams(); // route param name kept from the original — this is a student_number
   const navigate = useNavigate();
-  const [overrideReason, setOverrideReason] = useState("");
+  const [selectedConvenerDecision, setSelectedConvenerDecision] = useState("");
   const [applicant, setApplicant] = useState<ApplicantFull | null>(null);
   const [listRow, setListRow] = useState<ApplicantListRow | null>(null);
   const [marks, setMarks] = useState<MarkRow[]>([]);
@@ -120,8 +112,7 @@ function ApplicantDetails({ role }: ApplicantDetailsProps) {
       }
       const programId = programs[0].id;
 
-      // Reuses the same composite endpoint Applicants.tsx uses — gives us
-      // average, application_id and status without a second bespoke call.
+      // Reuses the same composite endpoint Applicants.tsx uses (average, application_id and status)
       const list = await apiFetch<ApplicantListRow[]>(`/applicants/list/${programId}`);
       const row = list.find((r) => r.student_number === campusID);
       if (!row) {
@@ -137,9 +128,7 @@ function ApplicantDetails({ role }: ApplicantDetailsProps) {
       const applicantMarks = await apiFetch<MarkRow[]>(`/marks/applicant/${row.id}`);
       setMarks(applicantMarks);
 
-      // Criteria may not exist yet for this pathway — a 404 here is a real,
-      // expected state (a new programme with thresholds not yet set), not
-      // an error to surface as a page failure.
+      // Criteria may not exist yet for this pathway 
       try {
         const c = await apiFetch<CriteriaRow>(`/criteria/${programId}/${full.source}`);
         setCriteria(c);
@@ -157,7 +146,7 @@ function ApplicantDetails({ role }: ApplicantDetailsProps) {
           const d = await apiFetch<DecisionRow>(`/decisions/application/${row.application_id}`);
           setDecision(d);
         } catch {
-          setDecision(null); // no decision recorded yet — normal, not an error
+          setDecision(null); // no decision recorded yet 
         }
       }
     } catch (err) {
@@ -174,35 +163,36 @@ function ApplicantDetails({ role }: ApplicantDetailsProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [campusID]);
 
-  async function handleConvenerDecision(status: "accepted" | "rejected") {
+ 
+async function handleConvenerDecision(
+  status: "accepted" | "conditionally_accepted" | "rejected",
+  reason: string,
+  conditionText: string | null = null
+) {
   if (!listRow?.application_id) return;
+
   setIsVoting(true);
   setVoteError(null);
+
   try {
     await apiFetch("/decisions/", {
       method: "POST",
       body: {
         application_id: listRow.application_id,
         decision_status: status,
-        // "convener_decision" (not "convener_override") — the convener may
-        // be deciding FIRST, with nothing to override. criteria_service's
-        // recalculate_all_decisions checks for this exact value to avoid
-        // overturning it automatically later.
         decision_type: "convener_decision",
-        decision_reason:
-          overrideReason.trim() ||
-          (committeeHasDecided
-            ? "Convener decision, overriding committee vote"
-            : "Convener decision"),
-        condition_text: null,
+        decision_reason: reason,
+        condition_text: conditionText,
       },
     });
-    setOverrideReason("");
-    // Decisions are append-only — this new row becomes the latest, so it
-    // supersedes any prior one without needing to edit or delete anything.
+
     await loadAll();
   } catch (err) {
-    setVoteError(err instanceof ApiError ? err.message : "Could not record the decision.");
+    setVoteError(
+      err instanceof ApiError
+        ? err.message
+        : "Could not record the decision."
+    );
   } finally {
     setIsVoting(false);
   }
@@ -252,26 +242,55 @@ function ApplicantDetails({ role }: ApplicantDetailsProps) {
     );
   }
 
+//Different decisions by convener
+  function getDecisionLabel(decision: DecisionRow) {
+    if (decision.decision_reason === "Firm offer") {
+        return "Firm Offer";
+    }
+
+    if (decision.decision_reason === "Conditional offer") {
+        return "Conditional Offer";
+    }
+
+    if (
+        decision.decision_reason ===
+        "Conditional offer: change application from CSC05 to CSC06"
+    ) {
+        return "Conditional Offer: Change application from CSC05 to CSC06";
+    }
+
+    if (decision.decision_reason === "Not competitive") {
+        return "Deny: Not Competitive";
+    }
+
+    if (
+        decision.decision_reason ===
+        "Requirements not met: duplicate application for CS"
+    ) {
+        return "Deny: Requirements Not Met (Duplicate Application for CS)";
+    }
+
+    return decision.decision_reason ?? "No decision recorded";
+}
+
   const classification = classify(listRow.average, criteria);
-  // Points 3 + 7 of the spec: only a borderline classification needs
-  // committee review — and only while no decision has been recorded yet.
+  // Only a borderline classification needs committee review — and only while no decision has been recorded yet.
   // Once a decision exists (quorum was reached), voting is closed.
-  // A decision closes voting once it is FINAL. UNDER_REVIEW does not count —
-// that's the system saying a human decision is still needed, which is what
-// voting and convener decisions produce.
+  // A decision closes voting once it is FINAL. 
 const votingIsClosed = decision !== null && decision.decision_status !== "under_review";
 const needsCommitteeReview = classification === "borderline" && !votingIsClosed;
-// Whether a convener acting now would be overriding an existing human
-// judgement, or simply deciding first — changes both wording and the
-// decision_reason recorded.
+
 const committeeHasDecided = decision?.decision_type === "committee_vote";
 
   return (
     <div className="app">
       <Sidebar role={role} active="applicants" />
       <main className="main">
-        <button className="back-button" onClick={() => navigate("/applicants")}>
-          Back to Applicants
+        <button 
+          className="back-button" 
+          onClick={() => navigate("/applicants")}
+          >
+            Back to Applicants
         </button>
 
         <div className="applicant-header">
@@ -283,6 +302,12 @@ const committeeHasDecided = decision?.decision_type === "committee_vote";
         <div className="details-card">
           <h2>Personal Information</h2>
           <div className="information-grid">
+            <span className="info-label">First Name:</span>
+            <span className="info-value">{applicant.first_name}</span>
+            <span className="info-label">Last Name:</span>
+            <span className="info-value">{applicant.last_name}</span>
+            <span className="info-label">Student number:</span>
+            <span className="info-value">{applicant.student_number ?? "—"}</span>
             <span className="info-label">Email:</span>
             <span className="info-value">{applicant.email ?? "—"}</span>
             {applicant.source === "csc06" && (
@@ -330,16 +355,15 @@ const committeeHasDecided = decision?.decision_type === "committee_vote";
             </div>
           )}
         </div>
-
-        {applicant.motivation_text && (
+ 
           <div className="details-card">
             <h2>Motivation</h2>
-            <p>{applicant.motivation_text}</p>
+            <p>{applicant.motivation_text ?? "No motivation submitted."}</p>
           </div>
-        )}
+        
 
         <div className="details-card">
-          <h3>Committee Review</h3>
+          <h2>Committee Review</h2>
 
           {classification === "no_criteria" && (
             <p>No admission criteria set yet for this pathway — nothing to classify against.</p>
@@ -414,47 +438,144 @@ const committeeHasDecided = decision?.decision_type === "committee_vote";
         </div>
 
         {role === "convener" && classification === "borderline" && (
-            <div className="details-card">
-                <h3>Convener Decision</h3>
-                <p>
-                {committeeHasDecided
-                    ? "The committee has voted. A decision recorded here overrides that outcome."
-                    : "You can record a final decision directly. Doing so closes committee voting for this application."}
-                </p>
+          <div className="details-card convener-decision-card">
 
-                <div className="form-group">
-                <label htmlFor="override-reason">Reason (optional):</label>
-                <input
-                    id="override-reason"
-                    type="text"
-                    className="form-input"
-                    value={overrideReason}
-                    onChange={(e) => setOverrideReason(e.target.value)}
-                    placeholder="e.g. strong motivation letter"
-                />
-                </div>
+            <h2>Convener Decision</h2>
 
-                {voteError && <p className="error-message">{voteError}</p>}
+            <p className="convener-description">
+              Select the final admission decision for this applicant.
+            </p>
 
-                <div className="decision-buttons">
-                <button className="decision-button" disabled={isVoting}
-                    onClick={() => handleConvenerDecision("accepted")}>
-                    {committeeHasDecided ? "Override: Accept" : "Decide: Accept"}
-                </button>
-                <button className="decision-button reject-button" disabled={isVoting}
-                    onClick={() => handleConvenerDecision("rejected")}>
-                    {committeeHasDecided ? "Override: Reject" : "Decide: Reject"}
-                </button>
-                </div>
-            </div>
-        )}
+            {committeeHasDecided && (
+              <div className="committee-override-notice">
+                The committee has already reached a decision.
+                Selecting an option below will record this
+                decision as the final decision.
+              </div>
+            )}
+
+            <div className="convener-decision-form">
+
+              <label
+                htmlFor="convener-decision"
+                className="decision-label"
+              >
+                Admission Decision
+              </label>
+
+              <select
+                id="convener-decision"
+                className="decision-select"
+                value={selectedConvenerDecision}
+                onChange={(event) =>
+                  setSelectedConvenerDecision(event.target.value)
+                }
+                disabled={isVoting}
+              >
+                <option value="">
+                  Select a decision
+                </option>
+
+                <option value="firm_offer">
+                  Firm Offer
+                </option>
+
+                <option value="conditional_offer">
+                  Conditional Offer
+                </option>
+
+                <option value="change_to_csc06">
+                  Conditional Offer: Change application from CSC05 to CSC06
+                </option>
+
+                <option value="not_competitive">
+                  Deny: Not Competitive
+                </option>
+
+                <option value="requirements_not_met">
+                  Deny: Requirements Not Met (Duplicate Application for CS)
+                </option>
+              </select>
+
+              {voteError && (
+        <p className="error-message">
+          {voteError}
+        </p>
+      )}
+
+
+      <button
+        className="convener-submit-button"
+        disabled={
+          isVoting ||
+          selectedConvenerDecision === ""
+        }
+        onClick={() => {
+
+          if (selectedConvenerDecision === "firm_offer") {
+
+            handleConvenerDecision(
+              "accepted",
+              "Firm offer"
+            );
+
+          } else if (
+            selectedConvenerDecision === "conditional_offer"
+          ) {
+
+            handleConvenerDecision(
+              "conditionally_accepted",
+              "Conditional offer",
+              null
+            );
+
+          } else if (
+            selectedConvenerDecision === "change_to_csc06"
+          ) {
+
+            handleConvenerDecision(
+              "conditionally_accepted",
+              "Conditional offer: change application from CSC05 to CSC06",
+              "Change application from CSC05 to CSC06"
+            );
+
+          } else if (
+            selectedConvenerDecision === "not_competitive"
+          ) {
+
+            handleConvenerDecision(
+              "rejected",
+              "Not competitive"
+            );
+
+          } else if (
+            selectedConvenerDecision === "requirements_not_met"
+          ) {
+
+            handleConvenerDecision(
+              "rejected",
+              "Requirements not met: duplicate application for CS"
+            );
+
+          }
+        }}
+      >
+        {isVoting
+          ? "Recording Decision..."
+          : committeeHasDecided
+            ? "Record Convener Decision"
+            : "Submit Decision"}
+      </button>
+
+      </div>
+    </div>
+    )}
 
         {decision && decision.decision_status !== "under_review" && (
           <div className="details-card decision-card">
-            <h2>Admission Decision</h2>
-            <span className="decision-status">{decision.decision_status.replace(/_/g, " ")}</span>
-            {decision.decision_reason && <p>{decision.decision_reason}</p>}
-            <p><em>Recorded {new Date(decision.decision_date).toLocaleString()}</em></p>
+              <h2>Admission Decision</h2>
+              <span className="decision-status">{getDecisionLabel(decision)}</span>
+              <p><em>Recorded {new Date(decision.decision_date).toLocaleString()}</em></p>
           </div>
         )}
       </main>

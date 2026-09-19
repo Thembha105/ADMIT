@@ -3,12 +3,9 @@ import { Navigate } from "react-router-dom";
 import "../index.css";
 import Sidebar from "../components/Sidebar";
 import type { Role } from "../types";
-// ADDED: pulls in the shared API client instead of calling fetch() directly
-// in this file. apiUpload() handles the auth header and multipart upload
-// for us — the original file's raw fetch() call had neither.
 import { apiFetch, apiUpload, ApiError } from "../api/client";
 
-// ADDED: matches the real backend's Program shape (GET /api/programs/).
+// Matches the real backend's Program shape (GET /api/programs/).
 interface Program {
   id: number;
   name: string;
@@ -18,11 +15,6 @@ interface Program {
   created_at: string;
 }
 
-// CHANGED: replaces the old `ImportResults` interface.
-// OLD fields (recordsFound, existingUpdates, newApplicants, duplicateRecords)
-// were guessed and don't exist on the backend at all.
-// NEW fields below are copied directly from import_service.py's real
-// return dict for the batch-import endpoint.
 interface ImportResult {
   id: number;
   program_id: number;
@@ -41,20 +33,13 @@ interface ASRImportProps {
 }
 
 function ASRImport({ role }: ASRImportProps) {
-  // UNCHANGED: same admin-only guard as the original file.
+  // admin-only 
   if (role !== "admin") {
     return <Navigate to="/dashboard" replace />;
   }
 
-  // ADDED: the original file had no concept of "program" at all — it
-  // posted to one hardcoded URL with no program_id in it. The real
-  // backend requires a program_id on the import endpoint (imports are
-  // scoped per programme).
-  //
-  // Rather than hardcoding program_id = 1, this fetches the real list
-  // from GET /api/programs/ and defaults to the first one. This means
-  // if a second programme is ever added to the system, this page keeps
-  // working correctly with zero code changes here.
+  
+  // Fetches the real list from GET /api/programs/ and defaults to the first one. (considers programs being added in future)
   const [programs, setPrograms] = useState<Program[]>([]);
   const [selectedProgramId, setSelectedProgramId] = useState<number | null>(
     null
@@ -75,8 +60,8 @@ function ASRImport({ role }: ASRImportProps) {
       .finally(() => setLoadingPrograms(false));
   }, []);
 
-  // CHANGED: original only accepted a single file (`selectedFile: File | null`
-  // via event.target.files?.[0]). The real backend's import endpoint takes
+  // Original only accepted a single file (`selectedFile: File | null`
+  // via event.target.files?.[0]). The backend's import endpoint takes
   // a LIST of files (one import can be an ASR file + a separate marks file
   // together), so this is now File[], and the input below has `multiple`.
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
@@ -94,7 +79,7 @@ function ASRImport({ role }: ASRImportProps) {
     return ALLOWED_EXTENSIONS.some((ext) => name.endsWith(ext));
   }
 
-  // CHANGED: original handleFileChange just stored whatever single file
+  // Original handleFileChange just stored whatever single file
   // was picked, with no validation at all. This version validates every
   // selected file before accepting any of them.
   function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
@@ -141,10 +126,7 @@ function ASRImport({ role }: ASRImportProps) {
     setError(null);
 
     try {
-      // CHANGED: original posted to "http://localhost:8000/asr/import"
-      // (a URL that doesn't exist on the real backend) with no program_id
-      // and no auth header. This posts to the real endpoint, scoped to
-      // the selected program, with auth handled automatically by apiUpload().
+      // This posts to the real endpoint, scoped to the selected program, with auth handled automatically by apiUpload().
       const result = await apiUpload<ImportResult>(
         `/imports/batch/${selectedProgramId}`,
         selectedFiles,
@@ -164,15 +146,14 @@ function ASRImport({ role }: ASRImportProps) {
 
   return (
     <div className="app">
-      {/* UNCHANGED: same sidebar usage as the original */}
       <Sidebar role={role} active="asr-import" />
 
       <main className="main">
         <h1>ASR Import</h1>
-        {/* CHANGED: subtitle updated to explain that CSC05/CSC06 pathway
+        {/* Subtitle updated to explain that CSC05/CSC06 pathway
             detection is automatic — confirmed in import_service.py that
             the backend reads each row's academic plan and assigns the
-            pathway itself. No manual toggle needed. */}
+            pathway itself.  */}
         <p className="page-subtitle">
           Upload the latest ASR spreadsheet. CSC05 (internal) and CSC06
           (external) applicants are detected automatically from the file —
@@ -203,7 +184,7 @@ function ASRImport({ role }: ASRImportProps) {
             </p>
           )}
 
-          {/* CHANGED: added `multiple` — original only allowed one file. */}
+          {/* Now allows multiple files instead of one */}
           <input
             type="file"
             accept=".xlsx,.xls"
@@ -220,9 +201,6 @@ function ASRImport({ role }: ASRImportProps) {
 
           {error && <p className="error-message">{error}</p>}
 
-          {/* UNCHANGED in spirit: one button, same as the original's
-              "Upload and Validate" — just renamed and pointed at the
-              real endpoint. */}
           <button
             className="upload-button"
             onClick={handleImport}
@@ -232,10 +210,7 @@ function ASRImport({ role }: ASRImportProps) {
           </button>
         </div>
 
-        {/* CHANGED: field names below were all wrong in the original
-            (recordsFound, existingUpdates, newApplicants, duplicateRecords
-            — none of these exist on the backend). Now matches the real
-            ImportResult shape exactly. */}
+      
         {importResult && (
           <div className="import-results">
             <div className="result-header">

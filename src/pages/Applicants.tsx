@@ -3,25 +3,15 @@ import { useNavigate } from "react-router-dom";
 import "../index.css";
 import Sidebar from "../components/Sidebar";
 import type { Role } from "../types";
-// ADDED: the shared API client, same one ASRImport and Login already use.
 import { apiFetch, ApiError } from "../api/client";
 
-// CHANGED: this type replaces the old mock `Applicant` type entirely.
-// The old one used field names that don't exist anywhere on the backend
-// (campusID, name, surname, avg, state, decision, applicationStatus) — it
-// was written against imagined data, not the real schema. These fields match
-// GET /api/applicants/list/{program_id} exactly.
-//
-// Note the shape spans four backend tables: Applicant (identity/pathway),
-// Application (status), AdmissionDecision (decision_status), and a computed
-// average from verified Marks. That's why a dedicated composite endpoint
-// exists rather than reusing GET /api/applicants/, which returns identity only.
+
 interface ApplicantRow {
   id: number;
   student_number: string;
   first_name: string;
   last_name: string;
-  source: string | null;          // "csc05" | "csc06" — the pathway, not a programme
+  source: string | null;          // "csc05" | "csc06" — the pathway
   institution: string | null;     // external (CSC06) applicants only
   application_id: number | null;
   application_status: string | null;   // "applied" | "reviewed" | "decision_pending"
@@ -40,13 +30,18 @@ interface ApplicantsProps {
   role: Role;
 }
 
-// CHANGED: filter options now use the backend's real enum values as keys,
-// with display labels separate. The old version filtered on invented strings
-// ("Under review", "SH001CSC05") that the backend never produces.
+// Filter sections
 const APPLICATION_STATUSES = [
   { value: "applied", label: "Applied" },
   { value: "reviewed", label: "Reviewed" },
   { value: "decision_pending", label: "Decision pending" },
+];
+
+const DECISION_STATUSES = [
+  { value: "accepted", label: "Firm Offer" },
+  { value: "conditionally_accepted", label: "Conditional Offer" },
+  { value: "rejected", label: "Deny" },
+  { value: "under_review", label: "Under Review" },
 ];
 
 const PATHWAYS = [
@@ -55,25 +50,23 @@ const PATHWAYS = [
 ];
 
 function Applicants({ role }: ApplicantsProps) {
-  // ADDED: real data state, replacing the hardcoded APPLICANTS array.
   const [applicants, setApplicants] = useState<ApplicantRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  // ADDED: the list endpoint is scoped per programme, so the page has to
-  // know which one. Same approach ASRImport uses — fetch the real list and
-  // default to the first, rather than hardcoding program_id = 1.
   const [programId, setProgramId] = useState<number | null>(null);
 
   const [searchApplicant, setSearchApplicant] = useState("");
   const [activeStatuses, setActiveStatuses] = useState<string[]>([]);
   const [pathway, setPathway] = useState("All pathways");
+  const [selectedDecision, setSelectedDecision] = useState("All decisions");
+
   const [sortDesc, setSortDesc] = useState(true);
   const [showFilter, setShowFilter] = useState(true);
 
   const navigate = useNavigate();
 
-  // ADDED: fetch the programme list on mount, then the applicants for it.
+  // Added to fetch the programme list on mount, then the applicants for it.
   useEffect(() => {
     let cancelled = false;
 
@@ -127,13 +120,15 @@ function Applicants({ role }: ApplicantsProps) {
   function clearFilters() {
     setActiveStatuses([]);
     setPathway("All pathways");
+    setSelectedDecision("All decisions");
     setSearchApplicant("");
   }
 
   const activeFilterCount =
-    activeStatuses.length + (pathway !== "All pathways" ? 1 : 0);
+    activeStatuses.length + (pathway !== "All pathways" ? 1 : 0) +
+                            (selectedDecision !== "All decisions" ? 1 : 0);
 
-  // CHANGED: filters/sorts over real fetched data instead of the mock array,
+  // Filters/sorts over real fetched data instead of the mock array,
   // and matches on the real field names.
   const results = useMemo(() => {
     return applicants
@@ -154,20 +149,25 @@ function Applicants({ role }: ApplicantsProps) {
         const matchesPathway =
           pathway === "All pathways" || applicant.source === pathway;
 
-        return matchesSearch && matchesStatus && matchesPathway;
+        // Decision filter condition (case-insensitive check against raw enum string)
+        const matchesDecision =
+          selectedDecision === "All decisions" ||
+          (applicant.decision_status !== null &&
+            applicant.decision_status.toLowerCase() === selectedDecision.toLowerCase());
+
+        return matchesSearch && matchesStatus && matchesPathway && matchesDecision;  
       })
       .sort((a, b) => {
-        // CHANGED: nulls sort last regardless of direction — an applicant
+        // Nulls sort last regardless of direction — an applicant
         // with no verified marks isn't "worse than zero", they're unranked.
-        // The old mock data had a number on every row so this case never arose.
         if (a.average === null && b.average === null) return 0;
         if (a.average === null) return 1;
         if (b.average === null) return -1;
         return sortDesc ? b.average - a.average : a.average - b.average;
       });
-  }, [applicants, searchApplicant, activeStatuses, pathway, sortDesc]);
+  }, [applicants, searchApplicant, activeStatuses, pathway, selectedDecision, sortDesc]);
 
-  // ADDED: small display helpers. The backend returns raw enum values
+  // Small display helpers. The backend returns raw enum values
   // ("decision_pending", "csc05"); these render them readably without
   // changing what's actually stored or filtered on.
   function formatStatus(value: string | null): string {
@@ -195,8 +195,7 @@ function Applicants({ role }: ApplicantsProps) {
           </p>
         </div>
 
-        {/* ADDED: real error surface — the mock version couldn't fail, so it
-            had no error state at all. */}
+        {/* Error surface added because mock version could not fail */}
         {loadError && <div className="error-message">{loadError}</div>}
 
         <div className="search-bar">
@@ -259,9 +258,8 @@ function Applicants({ role }: ApplicantsProps) {
               </div>
             </div>
 
-            {/* CHANGED: was "Academic plan" with invented SH001CSC05 values.
-                This is the applicant's pathway (Applicant.source), which is
-                what the backend actually stores — CSC05/CSC06 are pathways
+            {/* This is the applicant's pathway (Applicant.source), which is
+                what the backend stores — CSC05/CSC06 are pathways
                 within one programme, not separate programmes. */}
             <div className="filter-section">
               <p className="filter-label">Pathway</p>
@@ -274,6 +272,23 @@ function Applicants({ role }: ApplicantsProps) {
                 {PATHWAYS.map((p) => (
                   <option key={p.value} value={p.value}>
                     {p.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Decision Dropdown Filter */}
+            <div className="filter-section">
+              <p className="filter-label">Decision</p>
+              <select
+                value={selectedDecision}
+                onChange={(e) => setSelectedDecision(e.target.value)}
+                className="filter-select"
+              >
+                <option>All decisions</option>
+                {DECISION_STATUSES.map((d) => (
+                  <option key={d.value} value={d.value}>
+                    {d.label}
                   </option>
                 ))}
               </select>
@@ -341,11 +356,7 @@ function Applicants({ role }: ApplicantsProps) {
 
                     <td>{formatPathway(applicant.source)}</td>
 
-                    {/* CHANGED: shows "—" rather than 0 when average is null.
-                        An applicant with no verified marks hasn't scored zero
-                        — they're simply not rankable yet. Imports create marks
-                        as PENDING_VERIFICATION, so this is the normal state
-                        until marks are verified. */}
+                    {/* Shows "—" rather than 0 when average is null. */}
                     <td>
                       {applicant.average !== null ? `${applicant.average}%` : "—"}
                     </td>

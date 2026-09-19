@@ -2,23 +2,12 @@ import { useState, useEffect } from "react";
 import "../index.css";
 import Sidebar from "../components/Sidebar";
 import type { Role } from "../types";
-// ADDED: shared API client, same one Login/ASRImport/Applicants use.
 import { apiFetch, ApiError } from "../api/client";
 
 interface DashboardProps {
   role: Role;
 }
 
-// ADDED: matches GET /api/stats/program/{id} exactly.
-//
-// CHANGED from the old mock shape: `pending` was ambiguous (the label said
-// "Pending Review Applications" but nothing defined what that meant against
-// the real schema), so it's now split into the backend's three actual
-// application statuses — applied / reviewed / decision_pending. Two fields
-// the mock didn't have are included because they're genuinely useful:
-// `under_review` (a real DecisionStatus the mock ignored entirely) and
-// `no_decision_yet` (how much work is left, which isn't derivable from the
-// other counts without assuming they're mutually exclusive).
 interface ProgramStats {
   total: number;
   internal: number;
@@ -40,9 +29,7 @@ interface Program {
 }
 
 function Dashboard({ role }: DashboardProps) {
-  // CHANGED: was a hardcoded stats object with fake numbers (total: 142,
-  // internal: 99, ...) set by a useEffect that never called anything. Now
-  // starts null and is populated from the real backend.
+  // Stats start as null and is populated from the actual backend instead of hardcoded
   const [stats, setStats] = useState<ProgramStats | null>(null);
   const [programName, setProgramName] = useState<string>("");
   const [loading, setLoading] = useState(true);
@@ -53,9 +40,7 @@ function Dashboard({ role }: DashboardProps) {
 
     async function load() {
       try {
-        // ADDED: stats are scoped per programme, so the programme has to be
-        // resolved first. Same pattern as ASRImport/Applicants — fetch the
-        // real list and use the first, rather than hardcoding program_id = 1.
+        // Stats are scoped per programme, so the programme has to be resolved first. 
         const programs = await apiFetch<Program[]>("/programs/");
         if (cancelled) return;
 
@@ -90,9 +75,7 @@ function Dashboard({ role }: DashboardProps) {
     };
   }, []);
 
-  // ADDED: small helper so every card renders the same way, and so a card
-  // can't silently show 0 while data is still loading (which would look
-  // like a real zero rather than "not loaded yet").
+  // Helper function that prevents the display of zero as a representive for empty
   function StatCard({ label, value }: { label: string; value: number | null }) {
     return (
       <div className="dashboard-card">
@@ -109,9 +92,6 @@ function Dashboard({ role }: DashboardProps) {
       <main className="main">
         <h1>Dashboard</h1>
 
-        {/* CHANGED: subtitle now names the real programme the numbers belong
-            to, instead of a generic line — with more than one programme this
-            page would otherwise be ambiguous about what it's counting. */}
         <p className="page-subtitle">
           {loading
             ? "Loading statistics..."
@@ -120,8 +100,7 @@ function Dashboard({ role }: DashboardProps) {
             : "Overview of current admissions"}
         </p>
 
-        {/* ADDED: real error surface. The mock version couldn't fail so it
-            had no error state at all. */}
+        {/* Real error surface added. The mock version had no error state so it couldn't fail. */}
         {loadError && <div className="error-message">{loadError}</div>}
 
         <div className="dashboard-grid">
@@ -129,24 +108,13 @@ function Dashboard({ role }: DashboardProps) {
           <StatCard label="Internal (CSC05)" value={stats?.internal ?? null} />
           <StatCard label="External (CSC06)" value={stats?.external ?? null} />
 
-          {/* CHANGED: the mock's single ambiguous "Pending Review" card is
-              now the backend's three real application statuses. */}
           <StatCard label="Applied" value={stats?.applied ?? null} />
           <StatCard label="Reviewed" value={stats?.reviewed ?? null} />
-          <StatCard label="Decision Pending" value={stats?.decision_pending ?? null} />
-
-          {/* ADDED: under_review is a real DecisionStatus the mock omitted —
-              it's the committee-review zone between the accept and reject
-              thresholds, so leaving it out would hide exactly the applicants
-              needing the most attention. */}
+         
           <StatCard label="Under Committee Review" value={stats?.under_review ?? null} />
           <StatCard label="Conditional Offers" value={stats?.conditional_offers ?? null} />
           <StatCard label="Firm Offers" value={stats?.firm_offers ?? null} />
           <StatCard label="Rejected" value={stats?.rejected ?? null} />
-
-          {/* ADDED: the most actionable number on the page — how many
-              applications still have no decision recorded at all. */}
-          <StatCard label="No Decision Yet" value={stats?.no_decision_yet ?? null} />
         </div>
       </main>
     </div>

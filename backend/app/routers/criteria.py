@@ -15,6 +15,8 @@ render its two sections in one request.
 Requires: criteria_service with CRUD + recalculation functions.
 """
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
@@ -23,6 +25,10 @@ from app.dependencies import get_current_user, require_permission
 from app.models import ApplicantPathway
 from app.services import criteria_service
 from app.schemas.criteria import CriteriaCreate, CriteriaUpdate, CriteriaResponse
+
+# ADDED: matches the pattern already in imports.py — see the except blocks
+# below for why raw exception text no longer reaches the client.
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/criteria", tags=["criteria"])
 
@@ -121,9 +127,15 @@ def create_criteria(
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
+    except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Creation failed: {str(e)}")
+        logger.exception(
+            "Criteria creation failed (program_id=%s, source=%s)", data.program_id, data.source,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="Could not create criteria. Please try again.",
+        )
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -175,9 +187,15 @@ def update_criteria(
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
+    except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Update failed: {str(e)}")
+        logger.exception(
+            "Criteria update failed (program_id=%s, source=%s)", program_id, source,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="Could not update criteria. Please try again.",
+        )
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -204,8 +222,14 @@ def get_ranking_preview(
     try:
         preview = criteria_service.get_ranking_preview(db, program_id, source)
         return preview
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Preview failed: {str(e)}")
+    except Exception:
+        logger.exception(
+            "Ranking preview failed (program_id=%s, source=%s)", program_id, source,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="Could not build the ranking preview. Please try again.",
+        )
 
 # ════════════════════════════════════════════════════════════════════════════
 # HELPER - How many applicants qualify under the thresholds CURRENTLY set

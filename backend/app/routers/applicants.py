@@ -7,6 +7,8 @@ Used by admin (manage applicants) and convenor/committee (view applicants for de
 Requires: applicant_service with CRUD functions.
 """
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
@@ -15,6 +17,11 @@ from app.dependencies import get_current_user, require_permission
 from app.models import UserRole, ApplicantPathway
 from app.services import applicant_service, audit_service
 from app.schemas.applicant import ApplicantResponse, ApplicantCreate, ApplicantUpdate
+
+# ADDED: matches the pattern already in imports.py — unexpected exceptions
+# are logged here with a full traceback rather than returned to the client
+# as raw text (see the except blocks below for why).
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/applicants", tags=["applicants"])
 
@@ -57,8 +64,15 @@ def list_applicants(
         # Apply pagination
         paginated = applicants[skip : skip + limit]
         return paginated
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Search failed: {str(e)}")
+    except Exception:
+        # CHANGED: previously returned f"Search failed: {str(e)}" — the raw
+        # exception text. The real error is logged server-side with a full
+        # traceback; the client gets a message they can actually act on.
+        logger.exception("Applicant search failed (program_id=%s, query=%r)", program_id, query)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not search applicants. Please try again.",
+        )
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -122,9 +136,13 @@ def create_applicant(
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
+    except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Creation failed: {str(e)}")
+        logger.exception("Applicant creation failed (student_number=%s)", data.student_number)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not create the applicant. Please try again.",
+        )
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -174,9 +192,13 @@ def update_applicant(
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
+    except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Update failed: {str(e)}")
+        logger.exception("Applicant update failed (applicant_id=%s)", applicant_id)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not update the applicant. Please try again.",
+        )
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -267,5 +289,9 @@ def list_applicants_for_program(
     """
     try:
         return applicant_service.list_applicants_for_program(db, program_id)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to list applicants: {str(e)}")
+    except Exception:
+        logger.exception("Failed to list applicants for program_id=%s", program_id)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not load applicants. Please try again.",
+        )

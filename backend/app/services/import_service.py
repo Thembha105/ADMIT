@@ -168,14 +168,22 @@ def _parse_uct_marks_sheet(rows: list[dict]) -> tuple[list[dict], list[str]]:
             raw_mark = row.get(course_id)
             if raw_mark in (None, "", " "):
                 continue
-            if isinstance(raw_mark, str) and not raw_mark.replace(".", "", 1).isdigit():
-                # e.g. "PA" (pass/ungraded) — not a numeric mark, skip and flag rather than crash
+            # CHANGED: was an inline isdigit() check that just flagged and
+            # skipped every non-numeric value. Now routes through
+            # _resolve_mark_value so OSS/PA/SP/UP become a 50.0 baseline
+            # instead of being dropped — see that function's docstring for
+            # the full reasoning and what's deliberately excluded.
+            mark_value, _ = _resolve_mark_value(raw_mark)
+            if mark_value is None:
+                # e.g. "47F" or a class symbol — not a numeric mark and
+                # not a recognised pass symbol either, skip and flag
+                # rather than crash or guess.
                 invalid.append(f"Non-numeric mark '{raw_mark}' for {student_number}/{course_id}")
                 continue
             parsed.append({
                 "student_number": student_number,
                 "course_id": course_id,
-                "mark": float(raw_mark),
+                "mark": mark_value,
                 "source": MarkSource.UCT,
             })
     return parsed, invalid
@@ -195,10 +203,13 @@ def _parse_it_processing_sheet(rows: list[dict]) -> tuple[list[dict], list[str]]
             raw_mark = row.get(course_id)
             if raw_mark in (None, "", " "):
                 continue
-            if isinstance(raw_mark, str) and not raw_mark.replace(".", "", 1).isdigit():
+            # CHANGED: same _resolve_mark_value routing as
+            # _parse_uct_marks_sheet — see that function's comment.
+            mark_value, _ = _resolve_mark_value(raw_mark)
+            if mark_value is None:
                 invalid.append(f"Non-numeric mark '{raw_mark}' for {student_number}/{course_id}")
                 continue
-            marks.append({"course_name": course_id, "mark": float(raw_mark), "source": MarkSource.EXTERNAL})
+            marks.append({"course_name": course_id, "mark": mark_value, "source": MarkSource.EXTERNAL})
 
         # ADDED: read the applicant's previous institution from the real
         # column name confirmed against actual ASR export data — despite
@@ -234,8 +245,56 @@ def _to_bool(value) -> bool | None:
     if value is None or value == "" or value == " ":
         return None
     return str(value).strip().upper() in ("Y", "YES", "TRUE", "1")
- 
- 
+
+
+# ADDED: result symbols that represent a genuine pass but carry no numeric
+# score at all — per the university's own "Explanation of Codes and
+# Symbols Used" guide: PA (pass, certain postgrad courses graded
+# pass/fail only), UP (unclassified/condoned pass), SP (pass via
+# supplementary exam), OSS (subminima failed but a supplementary exam was
+# awarded — still an open, passing-track outcome, not a firm fail).
+#
+# Team decision: these should still count toward an applicant's average
+# rather than vanish from it, since a real pass shouldn't be silently
+# dropped just because it has no percentage attached — recorded as a flat
+# 50.0 baseline instead.
+#
+# Deliberately NOT included: the class symbols "1"/"2+"/"2-"/"3" — those
+# aren't blank scores, they're a different encoding of a real percentage
+# range (e.g. "1" = First Class, 75-100%), and "1"/"3" specifically look
+# like plain digits, so folding them into this baseline-50 rule would
+# silently misclassify a first-class pass as a near-failing one. Left
+# alone on purpose — same as every fail code and administrative code
+# (F, FS, DPR, AB, etc.), which still get flagged and skipped, not
+# baselined, since 50 isn't a defensible stand-in for any of those either.
+BASELINE_PASS_SYMBOLS = {"OSS", "PA", "SP", "UP"}
+
+
+def _resolve_mark_value(raw_mark) -> tuple[float | None, bool]:
+    """
+    ADDED: turns one spreadsheet cell into a numeric mark, applying the
+    BASELINE_PASS_SYMBOLS rule above. Returns (value, was_baseline):
+      - a real number, or a numeric-looking string -> (float(value), False)
+      - one of BASELINE_PASS_SYMBOLS -> (50.0, True)
+      - anything else non-numeric (fail codes, class symbols, admin
+        codes) -> (None, False) — the caller should flag and skip the row,
+        same as before this function existed.
+
+    Centralised here rather than duplicated in each of the three call
+    sites (_parse_uct_marks_sheet, _parse_it_processing_sheet, and
+    mark_service.import_external_marks) — three copies of this exact
+    check drifting out of sync with each other is exactly the kind of bug
+    class this project has already hit more than once this session.
+    """
+    if isinstance(raw_mark, str):
+        stripped = raw_mark.strip()
+        if stripped.upper() in BASELINE_PASS_SYMBOLS:
+            return 50.0, True
+        if not stripped.replace(".", "", 1).isdigit():
+            return None, False
+    return float(raw_mark), False
+
+
 def _parse_motivations_sheet(rows: list[dict], headers: list) -> tuple[list[dict], list[str]]:
     """
     Parse a Microsoft-Forms-style motivations export into (student_number, motivation_text) pairs.
@@ -293,6 +352,39 @@ def _build_mark_cache(db, applicant_ids: list[int]) -> dict:
     }
 
 
+def _backfill_applicant_institution(db, applicant: Applicant, prev_institution: str | None, changed_by: int | None) -> None:
+    """
+    ADDED: fills Applicant.institution from a mark's prev_institution, but
+    only when the applicant doesn't have one recorded yet.
+
+    Applicant.institution and Mark.prev_institution are two different
+    fields, and only ONE code path ever set the former: the bundled
+    ITApplicationProcessing sheet's own screening-field sync in
+    _import_it_processing_rows (a completely separate mechanism from mark
+    writing). Every OTHER way a mark reaches the system — a convener
+    manually adding one via mark_service.add_mark, or the standalone
+    import_external_marks endpoint — wrote prev_institution onto the Mark
+    row and left Applicant.institution untouched forever. An external
+    applicant imported through either of those paths would show a real
+    institution on their marks but NULL on the applicant record itself,
+    which is exactly what the Applicants/ApplicantDetails pages display.
+
+    Called from both _upsert_mark (below) and mark_service.add_mark, so
+    this fix can't end up applied in one place and not the other.
+
+    Deliberately only fills a BLANK institution, never overwrites an
+    existing one — a single mark's prev_institution shouldn't silently
+    override the applicant's already-recorded canonical institution (e.g.
+    a typo on a later manual entry, or a different institution recorded
+    against one specific transferred course).
+    """
+    if prev_institution and applicant.institution is None:
+        audit_service.log_change(
+            db, "Applicant", applicant.id, "institution", None, prev_institution, changed_by,
+        )
+        applicant.institution = prev_institution
+
+
 def _upsert_mark(db, applicant: Applicant, mark_row: dict, imported_by: int,
                  mark_cache: dict, pending_audits: list) -> tuple[Mark, str]:
     """
@@ -339,8 +431,15 @@ def _upsert_mark(db, applicant: Applicant, mark_row: dict, imported_by: int,
             # defeating the institution-equivalency feature. Kept here.
             prev_institution=mark_row.get("prev_institution"),
             equivalency_adjustment=mark_row.get("equivalency_adjustment") or 1.0,
-            verified=False,
-            status=MarkStatus.PENDING_VERIFICATION,
+            # CHANGED: marks used to start
+            # PENDING_VERIFICATION and require a manual verify-all click
+            # before they counted toward any average. That gate checked
+            # nothing — there's no transcript upload to compare against,
+            # so "verification" was a required click with no information
+            # behind it, and users would otherwise need the terminal to
+            # do it. Marks now count immediately on import.
+            verified=True,
+            status=MarkStatus.VERIFIED,
         )
         db.add(mark)
         # CHANGED: no db.flush() here — deferred to the caller. The audit
@@ -348,6 +447,10 @@ def _upsert_mark(db, applicant: Applicant, mark_row: dict, imported_by: int,
         # so it's queued instead.
         pending_audits.append((mark, mark_row["mark"]))
         mark_cache[key] = mark  # so a duplicate row later in the same sheet updates rather than re-creates
+        # ADDED: see _backfill_applicant_institution's docstring — this is
+        # the fix for institution showing NULL on external applicants
+        # whose marks came in through this path.
+        _backfill_applicant_institution(db, applicant, mark_row.get("prev_institution"), imported_by)
         return mark, "created"
 
     changed = False
@@ -355,8 +458,12 @@ def _upsert_mark(db, applicant: Applicant, mark_row: dict, imported_by: int,
     if existing.mark != mark_row["mark"]:
         audit_service.log_change(db, "Mark", existing.id, "mark", existing.mark, mark_row["mark"], imported_by)
         existing.mark = mark_row["mark"]
-        existing.status = MarkStatus.PENDING_VERIFICATION  # changed mark needs re-verification
-        existing.verified = False
+        # CHANGED: a re-imported/corrected mark used to drop
+        # back to PENDING_VERIFICATION, which just recreated the same
+        # unblockable gate on every re-import. Stays VERIFIED — the same
+        # reasoning as the create branch applies equally to a correction.
+        existing.status = MarkStatus.VERIFIED
+        existing.verified = True
         changed = True
 
     # Fix #4 — equivalency/institution corrections on update. Only applies
@@ -379,6 +486,12 @@ def _upsert_mark(db, applicant: Applicant, mark_row: dict, imported_by: int,
         )
         existing.prev_institution = new_institution
         changed = True
+
+    # ADDED: same backfill as the "created" branch above — an existing
+    # mark's institution can be the first time this applicant's
+    # institution becomes known too (e.g. their first mark was imported
+    # without one, a later re-import supplies it).
+    _backfill_applicant_institution(db, applicant, new_institution, imported_by)
 
     return existing, ("updated" if changed else "unchanged")
 

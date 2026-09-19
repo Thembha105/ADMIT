@@ -182,3 +182,46 @@ def criteria(db, program, admin_user):
     db.add(c)
     db.flush()
     return c
+
+
+# ══════════════════════════════════════════════════════════════════
+# ADDED: router-level test client — this project's first, per
+# TESTING_STRATEGY.md's own "not yet covered" list ("API/endpoint tests:
+# status codes, auth gates, at the router level"). Everything else in
+# this suite calls service functions directly against `db`; this fixture
+# is for the narrower set of tests that specifically need to exercise a
+# real HTTP request (auth headers, multipart uploads, middleware, and
+# the router-level try/except that decides what a client actually sees).
+#
+# Auth is bypassed via dependency_overrides rather than minting a real
+# JWT — standard FastAPI testing practice. get_db is overridden to the
+# SAME in-memory session as the `db` fixture, so a test can set up data
+# with `db` and then see it through a real request, or vice versa.
+# ══════════════════════════════════════════════════════════════════
+
+@pytest.fixture
+def client(db, admin_user):
+    """
+    A TestClient authenticated as admin_user, wired to the real FastAPI
+    app and the same in-memory database every other fixture uses.
+
+    base_url is explicitly "http://localhost" — TrustedHostMiddleware
+    (see main.py) only allows localhost/127.0.0.1/admit.uct.ac.za, and
+    TestClient's default host ("testserver") would otherwise be rejected
+    with a 400 before a request ever reaches the route being tested.
+    """
+    from fastapi.testclient import TestClient
+    from app.database import get_db
+    from app.dependencies import get_current_user
+    from app.main import app
+
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_current_user] = lambda: admin_user
+
+    with TestClient(app, base_url="http://localhost") as test_client:
+        yield test_client
+
+    # Cleanup — dependency_overrides lives on the shared `app` object, so
+    # a leftover override here would silently affect the NEXT test that
+    # imports app.main, even one that never requested this fixture.
+    app.dependency_overrides.clear()

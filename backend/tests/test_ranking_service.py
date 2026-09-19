@@ -294,3 +294,60 @@ def test_rank_applicants_uses_each_applicants_own_pathway_criteria(
 
 def test_rank_applicants_with_empty_list_returns_empty(db, program):
     assert ranking_service.rank_applicants(db, program.id, []) == []
+
+
+# ══════════════════════════════════════════════════════════════════
+# rank_applicants — the N+1 regression when criteria isn't configured yet
+# ══════════════════════════════════════════════════════════════════
+
+def test_rank_applicants_with_no_criteria_does_not_query_per_applicant(
+    db, program, make_applicant, make_mark
+):
+    """
+    The specific bug this test exists to prevent: rank_applicants used to
+    pass criteria=None straight into classify_applicant() whenever a
+    pathway had no Criteria row yet — a completely normal state (right
+    after an import, before a convener has set thresholds), not a rare
+    edge case. classify_applicant's own docstring warns against exactly
+    this: criteria=None triggers its single-applicant fallback (a fresh
+    Applicant fetch + a fresh Criteria lookup) which is "query-heavy...
+    never inside a loop" — but that's exactly where rank_applicants was
+    calling it. Confirmed during manual verification: 87 SQL statements
+    for 40 applicants with no criteria configured, vs 7 once fixed — this
+    is what made ApplicantDetails.tsx and Decisions.tsx hang against any
+    real programme before a convener had configured that pathway's
+    thresholds.
+    """
+    from sqlalchemy import event
+
+    applicants = []
+    for i in range(30):
+        applicant = make_applicant(f"NOCRIT{i:03d}", source=ApplicantPathway.CSC05)
+        make_mark(applicant, 65.0)
+        applicants.append(applicant)
+    # Deliberately no criteria_service.create_criteria call — this pathway
+    # has no Criteria row at all, the exact state that triggered the bug.
+
+    engine = db.get_bind()
+    query_count = 0
+
+    def count_queries(*args, **kwargs):
+        nonlocal query_count
+        query_count += 1
+
+    event.listen(engine, "before_cursor_execute", count_queries)
+    try:
+        ranked = ranking_service.rank_applicants(db, program.id, [a.id for a in applicants])
+    finally:
+        event.remove(engine, "before_cursor_execute", count_queries)
+
+    assert len(ranked) == 30
+    assert all(r["classification"] == "no_criteria" for r in ranked)
+    # A handful of bulk queries, not 2+ per applicant (which would be 60+
+    # for this cohort) — generous bound to avoid flakiness while still
+    # catching a real regression back to the per-applicant pattern.
+    assert query_count < 15, (
+        f"Expected a small, roughly-constant query count, got {query_count} "
+        f"for 30 applicants with no criteria configured — looks like the "
+        f"N+1 fallback is back"
+    )

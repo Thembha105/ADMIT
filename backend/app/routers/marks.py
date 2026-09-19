@@ -8,6 +8,8 @@ External marks are manually entered (convenor/committee) from transcripts.
 Requires: mark_service with import/create/verify functions.
 """
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, File, UploadFile, status
 from sqlalchemy.orm import Session
 
@@ -16,6 +18,10 @@ from app.dependencies import get_current_user, require_permission
 from app.models import UserRole, MarkSource
 from app.services import mark_service, audit_service
 from app.schemas.mark import MarkCreate, MarkResponse
+
+# ADDED: matches the pattern already in imports.py — see the except blocks
+# below for why raw exception text no longer reaches the client.
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/marks", tags=["marks"])
 
@@ -102,9 +108,13 @@ def create_mark(
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
+    except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Mark creation failed: {str(e)}")
+        logger.exception("Mark creation failed (applicant_id=%s)", data.applicant_id)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not create the mark. Please try again.",
+        )
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -141,9 +151,13 @@ def verify_mark(
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=404, detail=str(e))
-    except Exception as e:
+    except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Verification failed: {str(e)}")
+        logger.exception("Mark verification failed (mark_id=%s)", mark_id)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not verify the mark. Please try again.",
+        )
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -190,9 +204,13 @@ def import_uct_marks(
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
+    except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Import failed: {str(e)}")
+        logger.exception("UCT marks import failed (filename=%s)", file.filename)
+        raise HTTPException(
+            status_code=500,
+            detail="Import failed. Please check the file format and try again.",
+        )
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -235,9 +253,13 @@ def import_external_marks(
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
+    except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Import failed: {str(e)}")
+        logger.exception("External marks import failed (filename=%s)", file.filename)
+        raise HTTPException(
+            status_code=500,
+            detail="Import failed. Please check the file format and try again.",
+        )
 
 # ════════════════════════════════════════════════════════════════════════════
 # UPDATE - Bulk-verify all pending marks for a program
@@ -274,6 +296,10 @@ def verify_all_pending_marks(
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
+    except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Bulk verification failed: {str(e)}")
+        logger.exception("Bulk mark verification failed (program_id=%s)", program_id)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not verify marks. Please try again.",
+        )

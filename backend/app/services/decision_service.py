@@ -343,11 +343,30 @@ def get_ranked_applicants_for_decision(db, program_id: int) -> list[dict]:
     ranked = ranking_service.rank_applicants(db, program_id, applicant_ids)
 
     application_by_applicant = {a.applicant_id: a for a in applications}
+
+    # FIXED: this loop used to do db.get(Applicant, ...) AND
+    # get_latest_decision(db, ...) — a query per applicant — INSIDE this
+    # loop, i.e. two DB round trips per applicant instead of two total. The
+    # exact N+1 pattern Test 12 already found and fixed everywhere else in
+    # this file (see get_program_decisions, a few functions up, which
+    # already uses get_latest_decisions_bulk for this same reason) — this
+    # one function never got the same treatment, because nothing called it
+    # from a real page until now. Against real Supabase (~200ms/query, see
+    # latency_test.py), a few hundred applicants meant several hundred
+    # sequential round trips here — 30 to 100+ seconds — which from a
+    # browser looks exactly like a page that never finishes loading.
+    # Bulk-fetched below instead: 2 queries total, not 2 per applicant.
+    applicants_by_id = (
+        {a.id: a for a in db.query(Applicant).filter(Applicant.id.in_(applicant_ids)).all()}
+        if applicant_ids else {}
+    )
+    latest_by_application = get_latest_decisions_bulk(db, [a.id for a in applications])
+
     results = []
     for rank, entry in enumerate(ranked, start=1):
-        applicant = db.get(Applicant, entry["applicant_id"])
+        applicant = applicants_by_id.get(entry["applicant_id"])
         application = application_by_applicant.get(entry["applicant_id"])
-        latest = get_latest_decision(db, application.id) if application else None
+        latest = latest_by_application.get(application.id) if application else None
         results.append({
             "applicant_id": entry["applicant_id"],
             "name": f"{applicant.first_name} {applicant.last_name}" if applicant else None,

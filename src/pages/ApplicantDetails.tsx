@@ -46,9 +46,20 @@ interface MarkRow {
   status: "pending_verification" | "verified" | "rejected" | null;
 }
 
-interface CriteriaRow {
-  threshold_accept: number;
-  threshold_reject: number;
+// CHANGED: replaces CriteriaRow. This page used to fetch the raw threshold
+// numbers and run its own copy of the accept/reject/borderline comparison
+// (see the removed classify() function below) — a second, hand-written
+// implementation of ranking_service.classify_applicant()'s exact rule that
+// nothing enforced stayed in sync with the real one. Now the page fetches
+// the backend's own already-computed answer instead: `status` here IS
+// ranking_service's classification, not a value this page recomputes.
+interface RankedApplicantRow {
+  applicant_id: number;
+  name: string | null;
+  average: number | null;
+  rank: number;
+  status: "accept" | "reject" | "borderline" | "no_criteria" | "no_verified_marks";
+  decision_reason: string | null;
 }
 
 interface VoteEntry {
@@ -78,20 +89,6 @@ interface ApplicantDetailsProps {
   role: Role;
 }
 
-// Mirrors ranking_service.classify_applicant's own logic exactly, so the
-// page never disagrees with what the backend would compute. Kept as a pure
-// function so it's easy to verify against that source.
-function classify(
-  average: number | null,
-  criteria: CriteriaRow | null
-): "accept" | "reject" | "borderline" | "no_criteria" | "no_verified_marks" {
-  if (criteria === null) return "no_criteria";
-  if (average === null) return "no_verified_marks";
-  if (average >= criteria.threshold_accept) return "accept";
-  if (average <= criteria.threshold_reject) return "reject";
-  return "borderline";
-}
-
 function ApplicantDetails({ role }: ApplicantDetailsProps) {
   const { campusID } = useParams(); // route param name kept from the original — this is a student_number
   const navigate = useNavigate();
@@ -99,7 +96,9 @@ function ApplicantDetails({ role }: ApplicantDetailsProps) {
   const [applicant, setApplicant] = useState<ApplicantFull | null>(null);
   const [listRow, setListRow] = useState<ApplicantListRow | null>(null);
   const [marks, setMarks] = useState<MarkRow[]>([]);
-  const [criteria, setCriteria] = useState<CriteriaRow | null>(null);
+  // CHANGED: holds the backend's own computed verdict directly, rather than
+  // raw thresholds this page used to compare against itself.
+  const [classification, setClassification] = useState<RankedApplicantRow["status"] | null>(null);
   const [votesData, setVotesData] = useState<VotesResponse | null>(null);
   const [decision, setDecision] = useState<DecisionRow | null>(null);
 
@@ -137,15 +136,21 @@ function ApplicantDetails({ role }: ApplicantDetailsProps) {
       const applicantMarks = await apiFetch<MarkRow[]>(`/marks/applicant/${row.id}`);
       setMarks(applicantMarks);
 
-      // Criteria may not exist yet for this pathway — a 404 here is a real,
-      // expected state (a new programme with thresholds not yet set), not
-      // an error to surface as a page failure.
-      try {
-        const c = await apiFetch<CriteriaRow>(`/criteria/${programId}/${full.source}`);
-        setCriteria(c);
-      } catch {
-        setCriteria(null);
-      }
+      // CHANGED: fetches the backend's real classification instead of the
+      // raw threshold row this page used to compare against itself. Same
+      // endpoint Decisions.tsx's ranked view uses — pulling one applicant's
+      // entry out of the program-wide list rather than adding a new
+      // single-applicant endpoint, since this one already exists and
+      // already returns exactly the field (`status`) this page needs.
+      // Absence of criteria for this pathway still surfaces correctly:
+      // ranking_service.classify_applicant returns "no_criteria" as a real
+      // status value in that case, not an error — so no separate try/catch
+      // is needed here the way the old criteria fetch needed one for its 404.
+      const ranked = await apiFetch<RankedApplicantRow[]>(
+        `/decisions/program/${programId}/ranked-applicants`
+      );
+      const ownRanking = ranked.find((r) => r.applicant_id === row.id);
+      setClassification(ownRanking?.status ?? null);
 
       if (row.application_id) {
         const votes = await apiFetch<VotesResponse>(
@@ -252,7 +257,6 @@ function ApplicantDetails({ role }: ApplicantDetailsProps) {
     );
   }
 
-  const classification = classify(listRow.average, criteria);
   // Points 3 + 7 of the spec: only a borderline classification needs
   // committee review — and only while no decision has been recorded yet.
   // Once a decision exists (quorum was reached), voting is closed.

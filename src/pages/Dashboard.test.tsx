@@ -50,7 +50,7 @@ describe("Dashboard", () => {
     // Programme name is displayed
     expect(
       await screen.findByText(
-        "Overview of current admissions - Computer Science Honours (CSC)"
+        "Overview of current admissions — Computer Science Honours (CSC)"
       )
     ).toBeInTheDocument();
 

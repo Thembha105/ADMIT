@@ -225,7 +225,7 @@ describe("Criteria", () => {
     );
 
     expect(
-      await screen.findByText("CSC05 - no changes to save.")
+      await screen.findByText("CSC05 — no changes to save.")
     ).toBeInTheDocument();
     expect(apiFetch).toHaveBeenCalledTimes(3); // no PATCH attempted
   });

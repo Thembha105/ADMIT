@@ -98,6 +98,7 @@ function Login({ onLogin }: LoginProps) {
           }}
           disabled={isSubmitting}
         />
+
         {error && <p className="login-error">{error}</p>}
 
         <button onClick={handleLogin} disabled={isSubmitting}>

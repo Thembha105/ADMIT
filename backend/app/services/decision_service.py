@@ -12,38 +12,40 @@ a new one, matching schemas/decision.py's design (no DecisionUpdate schema).
 """
  
 from datetime import datetime, timezone
-from app.models import AdmissionDecision, DecisionStatus
+from app.models import AdmissionDecision
 from app.services import audit_service
  
  
 def record_decision(
     db,
     application_id: int,
-    decision_status: DecisionStatus,
+    decision_status: str,
     decision_type: str | None,
-    decision_reason: str | None,
     condition_text: str | None,
     created_by: int,
 ) -> AdmissionDecision:
     """
-    Records the decision for an application. decision_reason is where a
-    committee vote summary lives as free text (e.g. "2-1 majority to accept").
+    Records the decision for an application.
 
-    CHANGED: an application now keeps exactly ONE decision row, updated in
-    place, instead of accumulating a row per re-evaluation. Before this, a few
-    threshold changes left a single student with a dozen rows, and the unique
-    constraint on application_id now enforces the one-row rule at the database
-    level — so inserting a second here would fail rather than duplicate.
+    CHANGED: decision_status is the decision in ASR's own words (e.g.
+    "Conditional Offer: Change application from CSC05 to CSC06"), stored as
+    given and exported unchanged. decision_reason has been removed.
+
+    An application keeps exactly ONE decision row, updated in place, instead
+    of accumulating a row per re-evaluation; the unique constraint on
+    application_id enforces this at the database level.
 
     The transition is not lost: every changed field is written to the audit
-    log with its old and new value, so "this was accepted last week and is
-    rejected now" stays answerable from AuditLog even though the decisions
-    table only carries current state.
+    log with its old and new value.
 
     exported_at is cleared whenever the status changes — the decision that was
     exported to ASR is no longer the decision this row holds, so keeping the
     old timestamp would claim the new status had already been sent.
     """
+    decision_status = (decision_status or "").strip()
+    if not decision_status:
+        raise ValueError("decision_status is required")
+
     decision = get_latest_decision(db, application_id)
 
     if decision is None:
@@ -51,7 +53,6 @@ def record_decision(
             application_id=application_id,
             decision_status=decision_status,
             decision_type=decision_type,
-            decision_reason=decision_reason,
             condition_text=condition_text,
             decision_date=datetime.now(timezone.utc),
         )
@@ -66,7 +67,6 @@ def record_decision(
     for field_name, new_value in {
         "decision_status": decision_status,
         "decision_type": decision_type,
-        "decision_reason": decision_reason,
         "condition_text": condition_text,
     }.items():
         old_value = getattr(decision, field_name)
@@ -169,7 +169,7 @@ def get_decision_history(db, application_id: int) -> list[AdmissionDecision]:
     return get_decisions_for_application(db, application_id)
 
 
-def get_program_decisions(db, program_id: int, status_filter: DecisionStatus | None = None) -> list[AdmissionDecision]:
+def get_program_decisions(db, program_id: int, status_filter: str | None = None) -> list[AdmissionDecision]:
     """
     Latest decision per application in a program, optionally filtered by
     status. Used by the export flow to review what's about to go out, and by
@@ -217,41 +217,63 @@ def get_export_file_path(db, program_id: int) -> str:
     return os.path.join(export_dir, f"Decisions-{program_code}-{date_str}.xlsx")
 
 
-def build_decision_export_workbook(db, program_id: int) -> tuple:
+def get_export_download_name() -> str:
     """
-    ADDED: builds the outbound Decisions-<program_code>-<date>.xlsx workbook
-    in memory with no side effects — no disk write, no marking decisions
-    exported. Shared by export_to_asr() below and by the download endpoint
-    when no already-built file is on disk to serve.
+    ADDED: the filename the browser saves the export as — ASR's own naming,
+    "Decisions - YYYY-MM-DD.xlsx", taken from the real Decisions file.
 
-    Reuses application_service.export_decision_list() for the row data
-    (already the confirmed ASR-matching shape: Campus Id, Academic Plan,
-    Last Name, First Name, Decision) rather than re-deriving it.
-
-    Returns (buffer, filename); buffer is a BytesIO positioned at the start.
+    Deliberately separate from get_export_file_path(): the copy kept on disk
+    still carries the programme code so two programmes exported on the same
+    day don't overwrite each other, while the person downloading it gets the
+    name ASR expects.
     """
-    import os
+    from datetime import datetime, timezone
+
+    return f"Decisions - {datetime.now(timezone.utc).date().isoformat()}.xlsx"
+
+
+def _write_decision_workbook(rows: list[dict]):
+    """
+    Writes export rows to an in-memory workbook in ASR's exact layout: one
+    sheet named "Decisions", the five ASR_DECISION_COLUMNS in order, and
+    nothing else — the rows' internal key (decision_id)
+    are not written.
+
+    CHANGED: the header row is now always written, even with no rows. It used
+    to be skipped when empty, producing a headerless file ASR couldn't map.
+    """
     from io import BytesIO
     from openpyxl import Workbook
-    from app.services import application_service
-
-    rows = application_service.export_decision_list(db, program_id)
+    from app.services.application_service import ASR_DECISION_COLUMNS
 
     wb = Workbook()
     ws = wb.active
     ws.title = "Decisions"
-    if rows:
-        headers = list(rows[0].keys())
-        ws.append(headers)
-        for row in rows:
-            ws.append([row[h] for h in headers])
-
-    filename = os.path.basename(get_export_file_path(db, program_id))
+    ws.append(ASR_DECISION_COLUMNS)
+    for row in rows:
+        ws.append([row[column] for column in ASR_DECISION_COLUMNS])
 
     buffer = BytesIO()
     wb.save(buffer)
     buffer.seek(0)
-    return buffer, filename
+    return buffer
+
+
+def build_decision_export_workbook(db, program_id: int) -> tuple:
+    """
+    ADDED: builds the outbound Decisions workbook in memory with no side
+    effects — no disk write, no marking decisions exported. Used by the
+    download endpoint when no already-built file is on disk to serve.
+
+    Reuses application_service.export_decision_list() for the row data
+    rather than re-deriving it.
+
+    Returns (buffer, filename); buffer is a BytesIO positioned at the start.
+    """
+    from app.services import application_service
+
+    rows = application_service.export_decision_list(db, program_id)
+    return _write_decision_workbook(rows), get_export_download_name()
 
 
 def export_to_asr(db, program_id: int, exported_by: int) -> dict:
@@ -264,18 +286,25 @@ def export_to_asr(db, program_id: int, exported_by: int) -> dict:
     the same data — that duplicated rebuild is why downloading used to take as
     long as generating.
     """
-    buffer, _filename = build_decision_export_workbook(db, program_id)
+    from app.services import application_service
+
+    rows = application_service.export_decision_list(db, program_id)
+    buffer = _write_decision_workbook(rows)
 
     file_path = get_export_file_path(db, program_id)
     with open(file_path, "wb") as f:
         f.write(buffer.getvalue())
 
-    # Mark every exported decision — mirrors mark_exported()'s single-decision
+    # Mark the exported decisions — mirrors mark_exported()'s single-decision
     # logic, applied across the batch that just got written to the file.
-    # CHANGED: marks the objects already loaded here and batches the audit
-    # entries, instead of re-fetching each decision by id and logging one at
-    # a time.
-    decisions = get_program_decisions(db, program_id)
+    #
+    # CHANGED: marks exactly the decisions that were WRITTEN, taken from the
+    # rows themselves. It used to mark every decision in the programme via
+    # get_program_decisions(), which also stamped under-review decisions as
+    # "exported" even though they never appear in the file — and reported
+    # them in exported_count, so the number shown didn't match the file.
+    written_ids = {row["decision_id"] for row in rows}
+    decisions = [d for d in get_program_decisions(db, program_id) if d.id in written_ids]
     exported_at = datetime.now(timezone.utc)
     audit_entries = []
     for decision in decisions:
@@ -301,10 +330,9 @@ def export_to_asr(db, program_id: int, exported_by: int) -> dict:
 def get_ranked_applicants_for_decision(db, program_id: int) -> list[dict]:
     """
     Ranked applicant list for the committee-review screen: name, average,
-    rank, current classification, and latest decision_reason if one exists.
+    rank and current classification.
     Combines ranking_service's classification with the human-readable fields
-    (name) and existing decision context the committee needs to actually
-    review a case, not just see a number.
+    (name) the committee needs to actually review a case, not just see a number.
     """
     from app.models import Application, Applicant
     from app.services import ranking_service
@@ -313,18 +341,14 @@ def get_ranked_applicants_for_decision(db, program_id: int) -> list[dict]:
     applicant_ids = [a.applicant_id for a in applications]
     ranked = ranking_service.rank_applicants(db, program_id, applicant_ids)
 
-    application_by_applicant = {a.applicant_id: a for a in applications}
     results = []
     for rank, entry in enumerate(ranked, start=1):
         applicant = db.get(Applicant, entry["applicant_id"])
-        application = application_by_applicant.get(entry["applicant_id"])
-        latest = get_latest_decision(db, application.id) if application else None
         results.append({
             "applicant_id": entry["applicant_id"],
             "name": f"{applicant.first_name} {applicant.last_name}" if applicant else None,
             "average": entry["average"],
             "rank": rank,
             "status": entry["classification"],
-            "decision_reason": latest.decision_reason if latest else None,
         })
     return results

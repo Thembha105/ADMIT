@@ -206,7 +206,7 @@ def list_applicants_for_program(db, program_id: int) -> list[dict]:
             "institution": applicant.institution,
             "application_id": application.id if application else None,
             "application_status": application.status.value if application else None,
-            "decision_status": decision.decision_status.value if decision else None,
+            "decision_status": decision.decision_status if decision else None,
             "average": round(average, 2) if average is not None else None,
             "marks_count": len(applicant_marks),
         })

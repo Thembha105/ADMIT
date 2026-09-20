@@ -157,10 +157,28 @@ def rank_applicants(db, program_id: int, applicant_ids: list[int]) -> list[dict]
         criteria = criteria_by_pathway.get(pathway)
         average = averages.get(applicant_id)
 
-        classification = classify_applicant(
-            db, applicant_id, program_id,
-            precomputed_average=average, criteria=criteria,
-        )
+        # FIXED: this used to call classify_applicant(..., criteria=None)
+        # every time a pathway had no criteria row yet — a completely
+        # normal state (right after import, before a convener has set
+        # thresholds), not a rare edge case. classify_applicant's OWN
+        # docstring warns against exactly this: passing criteria=None
+        # triggers its single-applicant fallback (a fresh Applicant fetch
+        # + a fresh Criteria lookup), which is "correct but query-heavy...
+        # never inside a loop." That's exactly what this loop was doing,
+        # once per applicant, turning this function's carefully
+        # bulk-fetched design back into an N+1 query pattern the moment
+        # criteria wasn't configured. rank_applicants already knows the
+        # answer here — criteria_by_pathway already looked this up in bulk
+        # a few lines up — so it can skip straight to "no_criteria" with
+        # zero extra queries instead of asking classify_applicant to
+        # re-derive something already known.
+        if criteria is None:
+            classification = "no_criteria"
+        else:
+            classification = classify_applicant(
+                db, applicant_id, program_id,
+                precomputed_average=average, criteria=criteria,
+            )
         ranked.append({
             "applicant_id": applicant_id,
             "average": average,

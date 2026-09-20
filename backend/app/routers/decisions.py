@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.dependencies import get_current_user, require_permission
-from app.models import UserRole, DecisionStatus
+from app.models import UserRole
 from app.services import decision_service, audit_service
 from app.schemas.decision import DecisionCreate, DecisionResponse
 
@@ -37,9 +37,8 @@ def get_latest_decision(
     {
       "id": 5,
       "application_id": 10,
-      "decision_status": "accepted",
+      "decision_status": "Firm Offer",
       "decision_type": "automated",
-      "decision_reason": "ranked #3, average 75.67",
       "condition_text": null,
       "decision_date": "2025-08-15T14:30:00Z",
       "exported_at": "2025-08-20T09:15:00Z"
@@ -68,8 +67,8 @@ def get_decision_history(
     
     Example scenario:
     - Aug 1: Decision 1 (pending more marks — status="under_review")
-    - Aug 15: Decision 2 (marks arrived, avg=75.67 — status="accepted")
-    - Sept 1: Decision 3 (criteria changed, re-evaluated — status="rejected")
+    - Aug 15: Decision 2 (marks arrived, avg=75.67 — status="Firm Offer")
+    - Sept 1: Decision 3 (criteria changed, re-evaluated — status="Deny: Not competitive")
     
     Returns list sorted by decision_date (oldest first).
     """
@@ -84,7 +83,7 @@ def get_decision_history(
 @router.get("/program/{program_id}", response_model=list[DecisionResponse])
 def get_program_decisions(
     program_id: int,
-    status_filter: DecisionStatus | None = Query(None),
+    status_filter: str | None = Query(None),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
@@ -92,7 +91,7 @@ def get_program_decisions(
     Fetch all decisions for a program (optionally filtered by decision status).
     
     Query params:
-    - status_filter: Filter by decision status (accepted/rejected/etc)
+    - status_filter: exact decision wording, e.g. "Firm Offer"
     
     Used by:
     - Convenor to review all decisions before export
@@ -127,15 +126,18 @@ def create_decision(
     Body:
     {
       "application_id": 10,
-      "decision_status": "accepted",
-      "decision_type": "committee_vote",
-      "decision_reason": "2-1 vote to accept — strong motivation",
+      "decision_status": "Conditional Offer: Change application from CSC05 to CSC06",
+      "decision_type": "convener_decision",
       "condition_text": null
     }
     
     Used for:
+    decision_status is stored exactly as sent and is what the ASR export's
+    Decision column shows.
+
+    Used for:
     1. Borderline cases: criteria says reject (avg=69.5, threshold=70), but
-       committee votes to accept (decision_status="accepted", reason="strong motivation")
+       the convener decides to accept
     2. Overriding auto-calculated decisions
     3. Recording final committee vote outcomes
     
@@ -151,7 +153,6 @@ def create_decision(
             application_id=data.application_id,
             decision_status=data.decision_status,
             decision_type=data.decision_type,
-            decision_reason=data.decision_reason,
             condition_text=data.condition_text,
             created_by=current_user.id,
         )
@@ -184,8 +185,8 @@ def export_decisions(
     
     Format (matches ASR Decisions sheet):
     Campus ID | Academic Plan | Last Name | First Name | Decision
-    12345     | CSC05         | Smith     | Alice      | Firm Offer
-    12346     | CSC06         | Jones     | Bob        | Rejected
+    12345     | SH001CSC05    | Smith     | Alice      | Firm Offer
+    12346     | SH001CSC06    | Jones     | Bob        | Deny: Not competitive
     
     Returns:
     {
@@ -245,10 +246,13 @@ def download_decision_export(
     try:
         file_path = decision_service.get_export_file_path(db, program_id)
         if os.path.exists(file_path):
+            # CHANGED: saved under ASR's own filename ("Decisions -
+            # YYYY-MM-DD.xlsx") rather than the on-disk name, which keeps the
+            # programme code only so same-day exports don't overwrite each other.
             return FileResponse(
                 file_path,
                 media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                filename=os.path.basename(file_path),
+                filename=decision_service.get_export_download_name(),
             )
 
         buffer, filename = decision_service.build_decision_export_workbook(db, program_id)
@@ -260,6 +264,52 @@ def download_decision_export(
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# READ - The rows the export would write, for the Decisions page
+# ════════════════════════════════════════════════════════════════════════════
+
+@router.get("/export/{program_id}/preview")
+def preview_decision_export(
+    program_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(require_permission("view_all")),
+):
+    """
+    ADDED: exactly the rows the Decisions export writes, in ASR's format —
+    what the Decisions page table displays.
+
+    The page and the spreadsheet both come from
+    application_service.export_decision_list(), so what a convener sees on the
+    page is, row for row and word for word, what ASR receives:
+
+    [
+      {
+        "Campus Id": "NKSMZW005",
+        "Academic Plan": "SH001CSC05",
+        "Last Name": "Nkosi",
+        "First Name": "Mzwandile",
+        "Decision": "Conditional Offer"
+      },
+      ...
+    ]
+
+    Decision is AdmissionDecision.decision_status exactly as stored.
+
+    Read-only and side-effect free: nothing is marked exported. Open to every
+    role that can see the Decisions page, unlike the export itself.
+    """
+    from app.services import application_service
+
+    try:
+        rows = application_service.export_decision_list(db, program_id)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Preview failed: {str(e)}")
+
+    # decision_id is an internal key used to mark exported decisions — not
+    # something the page needs.
+    return [{k: v for k, v in row.items() if k != "decision_id"} for row in rows]
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -283,24 +333,21 @@ def get_ranked_applicants_for_decision(
         "name": "Alice Smith",
         "average": 75.67,
         "rank": 1,
-        "status": "accepted",
-        "decision_reason": "ranked #1"
+        "status": "accepted"
       },
       {
         "applicant_id": 5,
         "name": "Bob Jones",
         "average": 74.50,
         "rank": 2,
-        "status": "borderline",
-        "decision_reason": null
+        "status": "borderline"
       },
       {
         "applicant_id": 3,
         "name": "Carol Davis",
         "average": 70.33,
         "rank": 3,
-        "status": "borderline",
-        "decision_reason": null  ← committee must vote on this
+        "status": "borderline"  ← committee must vote on this
       },
     ]
     """

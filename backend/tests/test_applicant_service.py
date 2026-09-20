@@ -102,6 +102,29 @@ def test_update_applicant_ignores_none_values(db, make_applicant):
 
     assert applicant.email == "keep@example.com"
 
+def test_update_applicant_logs_the_change(db, admin_user, make_applicant):
+    from app.models import AuditLog
+
+    applicant = make_applicant("AUDITUPD001", first_name="Old")
+    applicant_service.update_applicant(db, applicant.id, {"first_name": "New"}, updated_by=admin_user.id)
+
+    logs = db.query(AuditLog).filter_by(
+        table_name="Applicant", record_id=applicant.id, field_changed="first_name",
+    ).all()
+    assert len(logs) == 1
+    assert logs[0].old_value == "Old"
+    assert logs[0].new_value == "New"
+
+
+def test_resubmitting_an_unchanged_update_does_not_log_again(db, admin_user, make_applicant):
+    from app.models import AuditLog
+
+    applicant = make_applicant("AUDITUPD002", first_name="Same")
+    applicant_service.update_applicant(db, applicant.id, {"first_name": "Same"}, updated_by=admin_user.id)
+
+    logs = db.query(AuditLog).filter_by(table_name="Applicant", record_id=applicant.id).all()
+    assert len(logs) == 0  # value unchanged — update_applicant's own `!=` check should skip logging
+
 
 # ══════════════════════════════════════════════════════════════════
 # search_applicants
@@ -131,4 +154,11 @@ def test_search_with_no_filters_returns_everyone(db, make_applicant):
     make_applicant("ALL001")
     make_applicant("ALL002")
 
-    assert len(applicant_service.search_applicants(db)) == 2
+    assert len(applicant_service.search_applicants(db)) == 2\
+
+def test_search_with_no_matches_returns_empty_not_error(db, make_applicant):
+    make_applicant("EXIST001", first_name="Real", last_name="Person")
+
+    results = applicant_service.search_applicants(db, query="NoSuchNameAtAll")
+
+    assert results == []

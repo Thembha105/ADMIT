@@ -207,3 +207,56 @@ def test_update_nonexistent_pathway_raises_valueerror(db, program, admin_user):
             db, program_id=program.id, source=ApplicantPathway.CSC06,
             threshold_accept=75.0, updated_by=admin_user.id,
         )
+
+
+# ══════════════════════════════════════════════════════════════════
+# recalculate_all_decisions — a threshold change must re-evaluate
+# existing applications, not just apply to future ones
+# ══════════════════════════════════════════════════════════════════
+
+def test_updating_threshold_reclassifies_existing_applications(
+    db, program, admin_user, make_applicant, make_application, make_mark
+):
+    """
+    Confirmed via a debug trace (not just asserted blind): a 65.0 average
+    against 70/55 thresholds classifies "borderline" -> DecisionStatus.
+    UNDER_REVIEW; lowering the accept bar to 60 then reclassifies the same
+    applicant "accept" -> DecisionStatus.ACCEPTED.
+
+    Snapshots before.decision_status as a plain enum VALUE right after the
+    first recalculation, not the live ORM object. recalculate_all_decisions
+    updates the SAME AdmissionDecision row in place (one row per
+    application, by design — see its own docstring) rather than inserting
+    a new row each time. Holding onto the object itself would mean `before`
+    and `after` end up being the identical SQLAlchemy-identity-mapped
+    instance, so reading before.decision_status after the second
+    recalculation would silently reflect the row's CURRENT state, not what
+    it was when captured — which is exactly what caused this test to fail
+    the first time it was written.
+    """
+    from app.models import DecisionStatus
+    from app.services import decision_service
+
+    applicant = make_applicant("RECALC001", source=ApplicantPathway.CSC05)
+    application = make_application(applicant)
+    make_mark(applicant, 65.0)  # borderline under a 70/55 band
+
+    criteria_service.create_criteria(
+        db, program_id=program.id, source=ApplicantPathway.CSC05,
+        threshold_accept=70.0, threshold_reject=55.0,
+        weighting_rules=None, created_by=admin_user.id,
+    )
+    criteria_service.recalculate_all_decisions(db, program.id, ApplicantPathway.CSC05, admin_user.id)
+    before = decision_service.get_latest_decision(db, application.id)
+    before_status = before.decision_status if before is not None else None
+
+    # Lower the accept bar to 60 — 65.0 should now clear it.
+    criteria_service.update_criteria(
+        db, program_id=program.id, source=ApplicantPathway.CSC05,
+        threshold_accept=60.0, updated_by=admin_user.id,
+    )
+    criteria_service.recalculate_all_decisions(db, program.id, ApplicantPathway.CSC05, admin_user.id)
+    after = decision_service.get_latest_decision(db, application.id)
+
+    assert after.decision_status == DecisionStatus.ACCEPTED
+    assert before_status == DecisionStatus.UNDER_REVIEW

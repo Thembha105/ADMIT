@@ -48,11 +48,16 @@ class ApplicationStatus(str, enum.Enum):#for application life cycle
     DECISION_PENDING = "decision_pending"
 
 
-class DecisionStatus(str, enum.Enum):#final admission status
-     UNDER_REVIEW = "under_review"
-     CONDITIONALLY_ACCEPTED = "conditionally_accepted"
-     ACCEPTED = "accepted"
-     REJECTED = "rejected"
+class DecisionStatus:#final admission status
+    # CHANGED: no longer an enum. AdmissionDecision.decision_status is free
+    # text holding the decision in ASR's own words (e.g. "Conditional Offer:
+    # Change application from CSC05 to CSC06"), written by the page where
+    # decisions are made. These are only the words the system writes by
+    # itself (criteria recalculation, committee vote outcome).
+    UNDER_REVIEW = "Under Review"
+    CONDITIONALLY_ACCEPTED = "Conditional Offer"
+    ACCEPTED = "Firm Offer"
+    REJECTED = "Deny: Not competitive"
 
 class AuditActionType(str, enum.Enum):# Type of auditlog action
     CREATE = "create"
@@ -303,7 +308,7 @@ class AdmissionDecision(Base):
     - Aug 15: Decision 2 (marks arrived, now accept)
     - Sept 1: Decision 3 (criteria changed, re-evaluate)
     
-    Records the decision, the reasoning, conditions, and when it was exported to ASR.
+    Records the decision, conditions, and when it was exported to ASR.
     """
     __tablename__ = "admission_decisions"
  
@@ -311,11 +316,9 @@ class AdmissionDecision(Base):
     application_id = Column(Integer, ForeignKey("applications.id"), nullable=False)
  
     # Final decision
-    decision_status = Column(Enum(DecisionStatus), nullable=False)
+    decision_status = Column(Text, nullable=False)  # ASR wording, e.g. "Firm Offer", "Conditional Offer: ..."
     decision_type = Column(String, nullable=True)  # "automated", "manual", "committee_vote"
  
-    # Why this decision?
-    decision_reason = Column(Text, nullable=True)  # e.g., "ranked #3, average 75.67"
     condition_text = Column(Text, nullable=True)  # e.g., "conditional on final transcript"
  
     # When was it made and exported?
@@ -340,9 +343,8 @@ class CommitteeVote(Base):
 
     Exists to resolve a real gap: the frontend always modelled three
     structured per-member votes; the backend only ever stored a free-text
-    summary (AdmissionDecision.decision_reason). This table is the votes
-    themselves — decision_reason remains the human-readable summary a
-    convener sees, not something this table replaces.
+    summary. This table is the votes themselves (the free-text summary
+    column, decision_reason, has since been removed).
 
     Locking rule (per the finalised spec): once a member submits a vote, it
     is PERMANENT — they cannot vote again on this application, and the

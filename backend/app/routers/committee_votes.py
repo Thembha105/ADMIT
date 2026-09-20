@@ -94,7 +94,7 @@ def cast_vote(
             "vote_recorded": True,
             "vote": committee_vote.vote.value,
             "outcome_decided": decision is not None,
-            "decision_status": decision.decision_status.value if decision else None,
+            "decision_status": decision.decision_status if decision else None,
         }
     except ValueError as e:
         db.rollback()

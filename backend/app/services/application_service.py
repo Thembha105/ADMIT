@@ -46,6 +46,17 @@ def update_status(db, application_id: int, new_status: ApplicationStatus, update
     return application
  
  
+# ════════════════════════════════════════════════════════════════════════════
+# ASR Decisions file format
+#
+# Matched against the real ASR file (Decisions - 2022-11-07.xlsx): one sheet
+# named "Decisions" with these five columns in this order. The Decision
+# column is AdmissionDecision.decision_status exactly as stored — it already
+# holds ASR's own wording, so nothing here translates it.
+# ════════════════════════════════════════════════════════════════════════════
+
+ASR_DECISION_COLUMNS = ["Campus Id", "Academic Plan", "Last Name", "First Name", "Decision"]
+
 def export_decision_list(db, program_id: int) -> list[dict]:
     """
     Assembles the data for the outbound Decisions-<date>.xlsx export (see
@@ -58,8 +69,12 @@ def export_decision_list(db, program_id: int) -> list[dict]:
     this service's job. This function's responsibility ends at "here's the
     correct data, in the right shape."
  
-    Only includes applications that HAVE a decision — an application still
-    under_review with no AdmissionDecision yet isn't ready to export.
+    Leaves out applications with no decision, or whose decision is still
+    "Under Review" — those aren't ready for ASR yet.
+
+    Each row carries the five ASR columns plus an internal decision_id. The
+    spreadsheet writes only ASR_DECISION_COLUMNS; the Decisions page reads the
+    same rows, so the page and the exported file can never disagree.
     """
     applications = (
         db.query(Application)
@@ -81,13 +96,25 @@ def export_decision_list(db, program_id: int) -> list[dict]:
     for application in applications:
         if not application.decisions:
             continue  # no decision recorded yet — not ready for export
-        latest_decision = max(application.decisions, key=lambda d: d.decision_date)
+        latest_decision = max(
+            application.decisions, key=lambda d: (d.decision_date, d.id)
+        )
+
+        # CHANGED: the Decision column is decision_status read as-is — it
+        # already holds ASR's wording, so there is no mapping.
+        decision = (latest_decision.decision_status or "").strip()
+        if not decision or decision.lower().startswith("under review"):
+            continue
+
         rows.append({
             "Campus Id": application.applicant.student_number,
             "Academic Plan": f"SH001{application.applicant.source.value.upper()}",  # matches real file format, e.g. "SH001CSC05"
             "Last Name": application.applicant.last_name,
             "First Name": application.applicant.first_name,
-            "Decision": latest_decision.decision_status.value,
+            "Decision": decision,
+            # Not written to the spreadsheet (see ASR_DECISION_COLUMNS) —
+            # lets the export mark exactly the decisions it wrote as exported.
+            "decision_id": latest_decision.id,
         })
     return rows
  

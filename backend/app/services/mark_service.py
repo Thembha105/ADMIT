@@ -35,9 +35,12 @@ def add_mark(
 ) -> Mark:
     """
     Adds a mark manually (e.g. an admin correcting/entering one from Applicant
-    Details, as opposed to bulk import). Always starts at PENDING_VERIFICATION
-    — a mark can never be created already verified, matching the same rule
-    enforced in schemas/mark.py (verified/status excluded from MarkCreate).
+    Details, as opposed to bulk import). CHANGED (Option A): now starts
+    VERIFIED, not PENDING_VERIFICATION — see import_service._upsert_mark's
+    matching comment for why. schemas/mark.py still excludes verified/status
+    from MarkCreate; that's still correct, it just means "the service decides
+    this," not "it's always pending."
+    
     """
     new_mark = Mark(
         applicant_id=applicant_id,
@@ -47,12 +50,32 @@ def add_mark(
         course_name=course_name,
         prev_institution=prev_institution,
         equivalency_adjustment=equivalency_adjustment if equivalency_adjustment is not None else 1.0,
-        verified=False,
-        status=MarkStatus.PENDING_VERIFICATION,
+        # CHANGED (Option A): matches import_service._upsert_mark — no
+        # transcript-comparison step exists for manual entries either, so
+        # there's nothing the old PENDING_VERIFICATION gate was actually
+        # protecting. See mark_service module docstring below for the
+        # updated reasoning.
+        verified=True,
+        status=MarkStatus.VERIFIED,
     )
     db.add(new_mark)
     db.flush()
     audit_service.log_change(db, "Mark", new_mark.id, "create", None, mark, created_by)
+
+    # ADDED: backfill Applicant.institution if this mark carries one and
+    # the applicant doesn't have one recorded yet — see
+    # import_service._backfill_applicant_institution's docstring for the
+    # full reasoning. Without this, an external applicant whose marks
+    # were entered manually (rather than through the bundled
+    # ITApplicationProcessing sheet) would show a real institution on
+    # their marks but NULL on the applicant record itself.
+    if prev_institution:
+        from app.models import Applicant
+        from app.services import import_service
+        applicant = db.get(Applicant, applicant_id)
+        if applicant is not None:
+            import_service._backfill_applicant_institution(db, applicant, prev_institution, created_by)
+
     return new_mark
  
  
@@ -248,6 +271,64 @@ def create_mark(db, data, created_by: int) -> Mark:
     )
 
 
+def _read_marks_file(file_bytes: bytes, filename: str, required_header: str) -> tuple[list, list[dict]]:
+    """
+    ADDED: reads either a real .xlsx/.xls workbook OR a CSV file into
+    (headers, rows) — the same shape either caller already expects.
+
+    Tries .xlsx first, regardless of what the filename claims — a
+    client's file extension is not proof of actual content (see
+    test_upload_file_types.py's "lying_extension" case, which proved the
+    backend must never trust it). Falls back to CSV parsing only if that
+    fails, so a real .xlsx always wins even if it's misnamed .csv, and a
+    real CSV is accepted even if misnamed .xlsx.
+
+    required_header is the one column name a file MUST contain to be
+    accepted at all ("Student ID" for the UCT shape, "student_number" for
+    the external shape). Without this check, ANY text that happens to be
+    valid UTF-8 — a stray .txt file, a corrupted binary file whose bytes
+    still decode — would "succeed" as a CSV with zero usable rows, and
+    the endpoint would report "import complete, 0 created" instead of
+    telling the admin the file wasn't recognized at all. A silent no-op
+    success is a worse failure mode than a clear rejection.
+    """
+    from io import BytesIO, StringIO
+    import csv as csv_module
+    from openpyxl import load_workbook
+    from app.services import import_service
+
+    headers, rows = None, None
+
+    try:
+        workbook = load_workbook(BytesIO(file_bytes), data_only=True)
+        sheet = workbook.worksheets[0]
+        headers, rows = import_service._read_sheet(sheet)
+    except Exception:
+        pass  # not a valid Excel file — try CSV next, don't give up yet
+
+    if headers is None:
+        try:
+            # utf-8-sig strips a BOM if present — common in CSVs exported
+            # from Excel on Windows, which would otherwise end up as part
+            # of the first header's name (e.g. "\ufeffStudent ID").
+            text = file_bytes.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = None
+
+        if text is not None:
+            reader = csv_module.DictReader(StringIO(text))
+            headers = reader.fieldnames or []
+            rows = list(reader)
+
+    if headers is None or required_header not in headers:
+        raise ValueError(
+            f"Could not read '{filename}' as a valid Excel or CSV marks file "
+            f"— expected a '{required_header}' column."
+        )
+
+    return headers, rows
+
+
 def import_uct_marks(db, file_bytes: bytes, filename: str, imported_by: int) -> dict:
     """
     Standalone single-file UCT marks import (as opposed to import_service's
@@ -260,30 +341,58 @@ def import_uct_marks(db, file_bytes: bytes, filename: str, imported_by: int) -> 
     encodes the real column layout (student_number + one column per course
     code) and is exercised by the bundled-import path's tests, so reusing it
     means this path inherits that correctness rather than risking drift.
-    """
-    from io import BytesIO
-    from openpyxl import load_workbook
-    from app.services import import_service
 
-    workbook = load_workbook(BytesIO(file_bytes), data_only=True)
-    sheet = workbook.worksheets[0]  # standalone file — one sheet, no detection needed
-    headers, rows = import_service._read_sheet(sheet)
+    Accepts either a real .xlsx/.xls workbook or a CSV file (see
+    _read_marks_file) — this endpoint's own docstring in marks.py has always
+    claimed "CSV/XLSX" support; this is what actually makes that true.
+    """
+    from app.services import import_service
+    from app.models import Applicant
+
+    headers, rows = _read_marks_file(file_bytes, filename, required_header="Student ID")
     parsed, invalid = import_service._parse_uct_marks_sheet(rows)
 
     skipped = len(invalid)
-    from app.models import Applicant
+
+    # FIXED: _upsert_mark's signature was changed (see import_service.py's
+    # Test 12 performance rewrite) to require a pre-built mark_cache and a
+    # pending_audits list, so a caller can supply them in bulk instead of
+    # _upsert_mark querying per row. This function still called it the old
+    # way, with only 4 of its 6 required positional arguments — a TypeError
+    # on every single call, meaning this endpoint was completely broken.
+    #
+    # The fix isn't just "pass empty containers" — an empty mark_cache would
+    # make _upsert_mark find nothing for every row and always insert a new
+    # Mark, even when one already exists for that applicant/course, turning
+    # every re-import into duplicate rows instead of an update. So this
+    # pre-fetches real applicants and their existing marks in two bulk
+    # queries, same as import_snapshot() does for the bundled import path.
+    student_numbers = {row["student_number"] for row in parsed}
+    applicants_by_number = {
+        a.student_number: a
+        for a in db.query(Applicant).filter(Applicant.student_number.in_(student_numbers)).all()
+    } if student_numbers else {}
+
+    mark_cache = import_service._build_mark_cache(db, [a.id for a in applicants_by_number.values()])
+    pending_audits: list = []
 
     created = updated = 0
     for row in parsed:
-        applicant = db.query(Applicant).filter_by(student_number=row["student_number"]).first()
+        applicant = applicants_by_number.get(row["student_number"])
         if applicant is None:
             skipped += 1
             continue
-        _, outcome = import_service._upsert_mark(db, applicant, row, imported_by)
+        _, outcome = import_service._upsert_mark(db, applicant, row, imported_by, mark_cache, pending_audits)
         if outcome == "created":
             created += 1
         elif outcome == "updated":
             updated += 1
+
+    # Newly created marks have no id until flushed, and their audit entries
+    # need that id — same flush-then-log order import_snapshot() uses, for
+    # the same reason (see _flush_pending_mark_audits's own docstring).
+    db.flush()
+    import_service._flush_pending_mark_audits(db, pending_audits, imported_by)
 
     return {"created": created, "updated": updated, "errors": 0, "flagged": 0,
             "rows_skipped": skipped, "message": "Import complete"}
@@ -299,15 +408,30 @@ def import_external_marks(db, file_bytes: bytes, filename: str, imported_by: int
     columns, mirroring manual data entry from a transcript rather than a
     system export. Written directly here since import_service has no parser
     for this exact layout.
-    """
-    from io import BytesIO
-    from openpyxl import load_workbook
-    from app.models import Applicant
 
-    workbook = load_workbook(BytesIO(file_bytes), data_only=True)
-    sheet = workbook.worksheets[0]
-    header_row = [c.value for c in sheet[1]]
-    rows = [dict(zip(header_row, r)) for r in sheet.iter_rows(min_row=2, values_only=True)]
+    Accepts either a real .xlsx/.xls workbook or a CSV file — see
+    _read_marks_file. This function's own docstring has always claimed
+    "CSV/xlsx" support; this is what actually makes that true.
+    """
+    from app.models import Applicant
+    from app.services import import_service
+
+    headers, rows = _read_marks_file(file_bytes, filename, required_header="student_number")
+
+    # FIXED: same bug and same fix as import_uct_marks above — _upsert_mark
+    # requires a pre-built mark_cache and pending_audits list, and this
+    # function called it with neither (2 missing required positional args,
+    # TypeError on every call). Pre-fetch applicants and their existing
+    # marks in bulk up front, exactly as import_snapshot() does, so an
+    # already-imported mark is found and updated rather than duplicated.
+    student_numbers = {row.get("student_number") for row in rows if row.get("student_number")}
+    applicants_by_number = {
+        a.student_number: a
+        for a in db.query(Applicant).filter(Applicant.student_number.in_(student_numbers)).all()
+    } if student_numbers else {}
+
+    mark_cache = import_service._build_mark_cache(db, [a.id for a in applicants_by_number.values()])
+    pending_audits: list = []
 
     created = updated = errors = 0
     for row in rows:
@@ -316,18 +440,22 @@ def import_external_marks(db, file_bytes: bytes, filename: str, imported_by: int
         if not student_number or mark_value is None:
             errors += 1
             continue
-        try:
-            mark_value = float(mark_value)
-        except (TypeError, ValueError):
+        # CHANGED: was a bare float(mark_value) — any non-numeric cell
+        # (including OSS/PA/SP/UP) counted as an error and the row was
+        # dropped entirely. Routes through the same _resolve_mark_value
+        # helper the ASR/UCT parsers use, so OSS/PA/SP/UP become a 50.0
+        # baseline here too, instead of this path silently disagreeing
+        # with the bundled import about the exact same symbols.
+        mark_value, _ = import_service._resolve_mark_value(mark_value)
+        if mark_value is None:
             errors += 1
             continue
 
-        applicant = db.query(Applicant).filter_by(student_number=student_number).first()
+        applicant = applicants_by_number.get(student_number)
         if applicant is None:
             errors += 1
             continue
 
-        from app.services import import_service
         mark_row = {
             "source": MarkSource.EXTERNAL,
             "mark": mark_value,
@@ -335,11 +463,15 @@ def import_external_marks(db, file_bytes: bytes, filename: str, imported_by: int
             "prev_institution": row.get("institution"),
             "equivalency_adjustment": row.get("adjustment"),
         }
-        _, outcome = import_service._upsert_mark(db, applicant, mark_row, imported_by)
+        _, outcome = import_service._upsert_mark(db, applicant, mark_row, imported_by, mark_cache, pending_audits)
         if outcome == "created":
             created += 1
         elif outcome == "updated":
             updated += 1
+
+    # Same flush-then-log ordering as import_uct_marks — see its comment above.
+    db.flush()
+    import_service._flush_pending_mark_audits(db, pending_audits, imported_by)
 
     return {"created": created, "updated": updated, "errors": errors, "flagged": 0,
             "message": "Import complete"}

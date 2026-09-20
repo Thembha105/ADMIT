@@ -13,6 +13,8 @@ Applicants, and Decisions pages all need to read the program list to
 populate filters/selectors even for non-admin roles.
 """
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
@@ -20,6 +22,10 @@ from app.database import get_db
 from app.dependencies import require_permission
 from app.services import program_service
 from app.schemas.program import ProgramCreate, ProgramResponse
+
+# ADDED: matches the pattern already in imports.py — see the except blocks
+# below for why raw exception text no longer reaches the client.
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/programs", tags=["programs"])
 
@@ -65,9 +71,13 @@ def create_program(
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
+    except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Creation failed: {str(e)}")
+        logger.exception("Program creation failed (code=%s)", data.code)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not create the program. Please try again.",
+        )
 
 
 @router.patch("/{program_id}", response_model=ProgramResponse)
@@ -96,6 +106,10 @@ def update_program(
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
+    except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Update failed: {str(e)}")
+        logger.exception("Program update failed (program_id=%s)", program_id)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not update the program. Please try again.",
+        )

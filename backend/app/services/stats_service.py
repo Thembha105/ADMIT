@@ -101,9 +101,6 @@ def get_program_stats(db, program_id: int) -> dict:
         if latest_type_by_application.get(application_id) != "convener_decision"
     )
 
-    # CHANGED: decision_status is ASR wording, which can carry detail after
-    # the decision ("Conditional Offer: Change application from CSC05 to
-    # CSC06"), so each decision is counted by how its wording starts.
     decision_counts = {"under_review": 0, "conditional_offers": 0, "firm_offers": 0, "rejected": 0}
     for decision_status in latest_by_application.values():
         text = (decision_status or "").strip().lower()

@@ -347,7 +347,7 @@ class AdmissionDecision(Base):
 
 class CommitteeVote(Base):
     """
-    ADDED: one committee member's vote on one application.
+    one committee member's vote on one application.
 
     Exists to resolve a real gap: the frontend always modelled three
     structured per-member votes; the backend only ever stored a free-text

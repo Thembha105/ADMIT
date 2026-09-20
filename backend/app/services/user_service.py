@@ -43,21 +43,10 @@ PERMISSIONS: dict[UserRole, set[str]] = {
         "set_criteria",
         "verify_mark",
         "record_decision",   # decide/override directly — authoritative, closes voting
-        # REMOVED: "export_decisions" — team decided export is admin-only.
-        # Decisions.tsx already hid the export button from conveners; this
-        # closes the matching gap on the backend, so a convener can no
-        # longer reach POST /api/decisions/export/{program_id} directly
-        # (curl/Postman/devtools) even though the UI never offered it.
         "view_all",
     },
     UserRole.COMMITTEE_MEMBER: {
-        # CHANGED: "record_decision" (calls POST /api/decisions/ directly) is
-        # gone — that would let a member bypass the quorum entirely. In its
-        # place: "cast_vote", which only allows casting one structured vote
-        # (POST /api/committee-votes/...), still enforcing the one-vote-lock
-        # and quorum rule in committee_vote_service.cast_vote(). Their vote is
-        # still recorded in the database exactly as before — this only removes
-        # the ability to skip voting and record a decision unilaterally.
+
         "cast_vote",
         # ADDED: the spec has the convener OR committee members enter CSC06
         # marks read off transcripts. Deliberately narrower than create_mark.

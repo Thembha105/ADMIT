@@ -17,17 +17,13 @@ from app.dependencies import get_current_user, require_permission
 from app.models import UserRole, ApplicantPathway
 from app.services import applicant_service, audit_service
 from app.schemas.applicant import ApplicantResponse, ApplicantCreate, ApplicantUpdate
-
-# ADDED: matches the pattern already in imports.py — unexpected exceptions
-# are logged here with a full traceback rather than returned to the client
-# as raw text (see the except blocks below for why).
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/applicants", tags=["applicants"])
 
-# ════════════════════════════════════════════════════════════════════════════
+
 # READ - List all applicants (with filtering)
-# ════════════════════════════════════════════════════════════════════════════
+
 
 @router.get("/", response_model=list[ApplicantResponse])
 def list_applicants(
@@ -65,9 +61,6 @@ def list_applicants(
         paginated = applicants[skip : skip + limit]
         return paginated
     except Exception:
-        # CHANGED: previously returned f"Search failed: {str(e)}" — the raw
-        # exception text. The real error is logged server-side with a full
-        # traceback; the client gets a message they can actually act on.
         logger.exception("Applicant search failed (program_id=%s, query=%r)", program_id, query)
         raise HTTPException(
             status_code=500,
@@ -175,7 +168,6 @@ def update_applicant(
         raise HTTPException(status_code=404, detail="Applicant not found")
     
     try:
-        # Prepare updates dict (exclude None values)
         updates = {k: v for k, v in data.model_dump().items() if v is not None}
         
         if not updates:
@@ -200,10 +192,7 @@ def update_applicant(
             detail="Could not update the applicant. Please try again.",
         )
 
-
-# ════════════════════════════════════════════════════════════════════════════
 # READ - Get applicant with full details (marks + motivation + applications)
-# ════════════════════════════════════════════════════════════════════════════
 
 @router.get("/{applicant_id}/full")
 def get_applicant_full(
@@ -255,9 +244,7 @@ def get_applicant_full(
     
     return applicant
 
-# ════════════════════════════════════════════════════════════════════════════
 # READ - Composite list for the Applicants page (identity + status + decision + average)
-# ════════════════════════════════════════════════════════════════════════════
 
 @router.get("/list/{program_id}")
 def list_applicants_for_program(
@@ -266,19 +253,6 @@ def list_applicants_for_program(
     current_user=Depends(require_permission("view_all")),
 ):
     """
-    ADDED: backs the Applicants page, which needs data spanning four tables
-    (Applicant, Application, AdmissionDecision, Mark) in a single response.
-
-    The existing GET /api/applicants/ returns ApplicantResponse only — no
-    application status, no decision, no average — which is why that page had
-    no real data source and ran on mock data until now.
-
-    No response_model: the shape is a composite dict assembled by the
-    service, not a single ORM object, so there's no existing schema that
-    matches it. The service returns plain dicts with exactly the fields
-    listed below and nothing else, so there's no risk of leaking internal
-    fields the way a bare ORM object would.
-
     Returns per applicant:
       id, student_number, first_name, last_name, source, institution,
       application_id, application_status, decision_status, average, marks_count

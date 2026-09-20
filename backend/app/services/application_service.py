@@ -311,12 +311,6 @@ def export_decision_list(
     """
     applications = (
         db.query(Application)
-        # CHANGED (performance only — the exported rows are identical): the
-        # join matched rows but did NOT load the related objects, so every
-        # `application.applicant` and `application.decisions` access in the
-        # loop below fired its own lazy-load query. At ~200ms latency that
-        # made "Generate Decision Export" take minutes; these two options
-        # fetch both up front so the loop never touches the network.
         .options(
             joinedload(Application.applicant),
             selectinload(Application.decisions),
@@ -332,9 +326,6 @@ def export_decision_list(
         latest_decision = max(
             application.decisions, key=lambda d: (d.decision_date, d.id)
         )
-
-        # CHANGED: the Decision column is decision_status read as-is — it
-        # already holds ASR's wording, so there is no mapping.
         decision = (latest_decision.decision_status or "").strip()
         if not decision or decision.lower().startswith("under review"):
             continue

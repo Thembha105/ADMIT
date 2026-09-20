@@ -27,7 +27,7 @@ def record_decision(
     """
     Records the decision for an application.
 
-    CHANGED: decision_status is the decision in ASR's own words (e.g.
+    decision_status is the decision in ASR's own words (e.g.
     "Conditional Offer: Change application from CSC05 to CSC06"), stored as
     given and exported unchanged. decision_reason has been removed.
 
@@ -94,7 +94,7 @@ def _sync_application_status(db, application_id: int, changed_by: int | None) ->
 
 def get_latest_decisions_bulk(db, application_ids: list[int]) -> dict[int, AdmissionDecision]:
     """
-    ADDED: the same answer as calling get_latest_decision() once per
+    The same answer as calling get_latest_decision() once per
     application, but in ONE query for the whole set.
 
     Same round-trip reasoning as the bulk helpers in mark_service: "latest
@@ -121,9 +121,6 @@ def get_latest_decisions_bulk(db, application_ids: list[int]) -> dict[int, Admis
             .order_by(AdmissionDecision.decision_date.asc(), AdmissionDecision.id.asc())
             .all()
         )
-        # Ascending order means the last seen per application is the latest —
-        # the same rule as get_latest_decision()'s decisions[-1]. id breaks
-        # ties, since rows written in one batch can share a timestamp.
         for decision in decisions:
             latest_by_application[decision.application_id] = decision
 
@@ -189,9 +186,6 @@ def get_program_decisions(db, program_id: int, status_filter: str | None = None)
     from app.models import Application
 
     applications = db.query(Application).filter_by(program_id=program_id).all()
-
-    # CHANGED: was get_latest_decision() inside the loop — one query per
-    # application. Same results, 1 query instead of N.
     latest_by_application = get_latest_decisions_bulk(db, [a.id for a in applications])
 
     results = []

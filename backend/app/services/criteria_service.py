@@ -249,17 +249,11 @@ def recalculate_all_decisions(db, program_id: int, source: ApplicantPathway,
         "borderline": DecisionStatus.UNDER_REVIEW,
     }
 
-    # CHANGED: an application keeps exactly ONE decision row, so a changed
-    # classification overwrites the existing row instead of inserting another.
-    # Re-evaluations used to append, which left a single student with a dozen
-    # rows after a few threshold edits.
     now = datetime.now(timezone.utc)
     new_decisions = []
     audit_entries = []
 
     for application in applications:
-        # ADDED: skip applicants on the other pathway — their criteria are
-        # unchanged, so re-classifying them here would be incorrect.
         if pathway_by_applicant.get(application.applicant_id) != source:
             continue
 
@@ -272,17 +266,6 @@ def recalculate_all_decisions(db, program_id: int, source: ApplicantPathway,
             continue  # no_criteria / no_verified_marks — nothing to record yet
 
         latest = latest_by_application.get(application.id)
-
-        # ADDED: never overturn a human decision. Recalculation exists to
-        # re-apply automated classification after a threshold change — it
-        # must not silently supersede a completed committee vote or a
-        # convener's direct decision, both of which are authoritative.
-        # Without this, changing any threshold would quietly revert every
-        # human decision on that pathway back to an automated one.
-        #
-        # This guard matters MORE now that decisions are updated in place:
-        # overwriting a committee vote would destroy it outright, where
-        # appending a row at least left the vote recoverable underneath.
         if latest is not None and latest.decision_type in ("committee_vote", "convener_decision"):
             continue
 
@@ -377,11 +360,7 @@ def get_ranking_preview(db, program_id: int, source: ApplicantPathway) -> dict:
     convener picking a threshold cares about a handful of round numbers
     (70, 72, 75...), not a continuous curve.
 
-    CHANGED: scoped to a pathway. Since CSC05 and CSC06 have separate
-    thresholds, a combined preview would be meaningless — it would show
-    counts across a cohort that will be judged by two different rules.
-
-    Also now applies the pathway's course-inclusion rule when computing
+    Applies the pathway's course-inclusion rule when computing
     averages, so the preview reflects the same numbers real ranking will use.
     A preview computed from a different set of marks than the actual decisions
     would actively mislead the convener it exists to inform.
@@ -393,7 +372,6 @@ def get_ranking_preview(db, program_id: int, source: ApplicantPathway) -> dict:
     if not applications:
         return {"average_min": None, "average_max": None, "applicants_total": 0, "thresholds": []}
 
-    # ADDED: bulk pathway lookup, then filter to this pathway only.
     all_applicant_ids = [a.applicant_id for a in applications]
     pathway_rows = (
         db.query(Applicant.id)
@@ -404,10 +382,6 @@ def get_ranking_preview(db, program_id: int, source: ApplicantPathway) -> dict:
 
     criteria = get_criteria(db, program_id, source)
     included_courses = mark_service.get_included_courses(criteria.weighting_rules) if criteria else None
-
-    # CHANGED: was one query per applicant; now a single bulk fetch, still
-    # respecting this pathway's course-inclusion rule. The threshold sweep
-    # below is unchanged.
     averages_by_applicant = mark_service.calculate_averages_bulk(
         db, applicant_ids, included_courses=included_courses,
     )
@@ -444,7 +418,7 @@ def get_ranking_preview(db, program_id: int, source: ApplicantPathway) -> dict:
 
 def get_qualification_summary(db, program_id: int, source: ApplicantPathway) -> dict | None:
     """
-    ADDED: how many of THIS pathway's applicants qualify to accept, sit
+    How many of THIS pathway's applicants qualify to accept, sit
     borderline, or qualify to reject against the thresholds actually saved
     right now — the counts shown under "Current Criteria" on the Criteria page.
 

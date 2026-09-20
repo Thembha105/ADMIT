@@ -19,16 +19,11 @@ from app.database import get_db
 from app.dependencies import get_current_user, require_permission
 from app.models import UserRole
 from app.services import audit_service
-
-# ADDED: matches the pattern already in imports.py — see the except blocks
-# below for why raw exception text no longer reaches the client.
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/audit", tags=["audit"])
 
-# ════════════════════════════════════════════════════════════════════════════
 # READ - Get audit log entries (with filtering)
-# ════════════════════════════════════════════════════════════════════════════
 
 @router.get("/")
 def list_audit_logs(
@@ -97,9 +92,7 @@ def list_audit_logs(
         )
 
 
-# ════════════════════════════════════════════════════════════════════════════
 # READ - Get high-level statistics (audit summary)
-# ════════════════════════════════════════════════════════════════════════════
 
 @router.get("/statistics/summary")
 def get_audit_statistics(
@@ -135,11 +128,7 @@ def get_audit_statistics(
         )
 
 
-
-
-# ════════════════════════════════════════════════════════════════════════════
 # READ - Get audit trail for a specific record
-# ════════════════════════════════════════════════════════════════════════════
 
 @router.get("/{table_name}/{record_id}")
 def get_record_history(
@@ -187,9 +176,7 @@ def get_record_history(
         )
 
 
-# ════════════════════════════════════════════════════════════════════════════
 # READ - Get user activity summary (what user changed)
-# ════════════════════════════════════════════════════════════════════════════
 
 @router.get("/user/{user_id}/activity")
 def get_user_activity(
@@ -245,9 +232,7 @@ def get_user_activity(
         )
 
 
-# ════════════════════════════════════════════════════════════════════════════
 # READ - Export audit log (for compliance reports)
-# ════════════════════════════════════════════════════════════════════════════
 
 @router.post("/export")
 def export_audit_log(

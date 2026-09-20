@@ -25,9 +25,6 @@ class DecisionBase(BaseModel):
     """
     application_id: int  # FK to Application — which application this decision is for
  
-    # CHANGED: the decision in ASR's own words, e.g. "Firm Offer" or
-    # "Conditional Offer: Change application from CSC05 to CSC06" — stored as
-    # sent and exported unchanged.
     decision_status: str
  
     # Optional context fields — not every decision needs all of these filled in

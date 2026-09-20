@@ -23,8 +23,6 @@ from app.dependencies import require_permission
 from app.services import program_service
 from app.schemas.program import ProgramCreate, ProgramResponse
 
-# ADDED: matches the pattern already in imports.py — see the except blocks
-# below for why raw exception text no longer reaches the client.
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/programs", tags=["programs"])

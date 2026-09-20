@@ -19,9 +19,7 @@ from app.schemas.user import LoginRequest, TokenResponse
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
-# ════════════════════════════════════════════════════════════════════════════
 # LOGIN - Authenticate user and return token
-# ════════════════════════════════════════════════════════════════════════════
 
 @router.post("/login", response_model=TokenResponse)
 def login(
@@ -77,9 +75,7 @@ def login(
     )
 
 
-# ════════════════════════════════════════════════════════════════════════════
 # TOKEN REFRESH - Get new token (optional — for extended sessions)
-# ════════════════════════════════════════════════════════════════════════════
 
 @router.post("/refresh", response_model=TokenResponse)
 def refresh_token(

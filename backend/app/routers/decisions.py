@@ -20,9 +20,9 @@ from app.schemas.decision import DecisionCreate, DecisionResponse
 
 router = APIRouter(prefix="/api/decisions", tags=["decisions"])
 
-# ════════════════════════════════════════════════════════════════════════════
+
 # READ - Get latest decision for an application
-# ════════════════════════════════════════════════════════════════════════════
+
 
 @router.get("/application/{application_id}", response_model=DecisionResponse)
 def get_latest_decision(
@@ -50,9 +50,9 @@ def get_latest_decision(
     return decision
 
 
-# ════════════════════════════════════════════════════════════════════════════
+
 # READ - Get decision history for an application
-# ════════════════════════════════════════════════════════════════════════════
+
 
 @router.get("/application/{application_id}/history", response_model=list[DecisionResponse])
 def get_decision_history(
@@ -76,9 +76,9 @@ def get_decision_history(
     return decisions
 
 
-# ════════════════════════════════════════════════════════════════════════════
+
 # READ - Get all decisions for a program (for export/bulk review)
-# ════════════════════════════════════════════════════════════════════════════
+
 
 @router.get("/program/{program_id}", response_model=list[DecisionResponse])
 def get_program_decisions(
@@ -108,9 +108,9 @@ def get_program_decisions(
         raise HTTPException(status_code=500, detail=f"Fetch failed: {str(e)}")
 
 
-# ════════════════════════════════════════════════════════════════════════════
+
 # CREATE - Make or override a decision (manual decision-making)
-# ════════════════════════════════════════════════════════════════════════════
+
 
 @router.post("/", response_model=DecisionResponse, status_code=status.HTTP_201_CREATED)
 def create_decision(
@@ -166,9 +166,9 @@ def create_decision(
         raise HTTPException(status_code=500, detail=f"Decision creation failed: {str(e)}")
 
 
-# ════════════════════════════════════════════════════════════════════════════
+
 # EXPORT - Export all finalized decisions to ASR format
-# ════════════════════════════════════════════════════════════════════════════
+
 
 @router.post("/export/{program_id}")
 def export_decisions(
@@ -229,9 +229,9 @@ def export_decisions(
         raise HTTPException(status_code=500, detail=f"Export failed: {str(e)}")
 
 
-# ════════════════════════════════════════════════════════════════════════════
+
 # EXPORT - Download the decisions export as an actual .xlsx file
-# ════════════════════════════════════════════════════════════════════════════
+
 
 @router.get("/export/{program_id}/download")
 def download_decision_export(
@@ -278,9 +278,9 @@ def download_decision_export(
     )
 
 
-# ════════════════════════════════════════════════════════════════════════════
+
 # READ - The rows the export would write, for the Decisions page
-# ════════════════════════════════════════════════════════════════════════════
+
 
 @router.get("/export/{program_id}/preview")
 def preview_decision_export(
@@ -360,7 +360,7 @@ def get_asr_mismatches(
 
 # ════════════════════════════════════════════════════════════════════════════
 # READ - Get ranking summary for committee review
-# ════════════════════════════════════════════════════════════════════════════
+
 
 @router.get("/program/{program_id}/ranked-applicants")
 def get_ranked_applicants_for_decision(

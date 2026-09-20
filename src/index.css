@@ -1311,9 +1311,6 @@ body {
     white-space: nowrap;
 }
 
-.decision-badge.accept { background: #d1e7dd; color: #0f5132; }
-.decision-badge.conditional { background: #fff3cd; color: #664d03; }
-.decision-badge.deny { background: #f8d7da; color: #842029; }
 
 /* Logout confirmation buttons */
 .btn-cancel,
@@ -1328,9 +1325,9 @@ body {
 }
 
 .btn-cancel { background-color: #e6e8eb; color: #333; }
-.btn-cancel:hover { background-color: #d8dbdf; }
-.btn-confirm { background-color: #c0392b; color: white; }
-.btn-confirm:hover { background-color: #a93226; }
+.btn-cancel:hover { background-color: #58595b; }
+.btn-confirm { background-color: #5a312c; color: white; }
+.btn-confirm:hover { background-color: #ee1400; }
 
 /* Login failure message */
 .login-error {

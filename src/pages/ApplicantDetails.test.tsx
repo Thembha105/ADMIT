@@ -1,349 +1,255 @@
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { MemoryRouter, Routes, Route, useLocation } from "react-router-dom";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
-import Applicants from "../pages/Applicants";
+
+import ApplicantDetails from "./ApplicantDetails";
 import { apiFetch, ApiError } from "../api/client";
 import type { Role } from "../types";
 
-vi.mock("../api/client", async () => {
-  const actual = await vi.importActual<typeof import("../api/client")>(
-    "../api/client"
-  );
-  return {
-    ...actual,
-    apiFetch: vi.fn(),
-  };
-});
+// Keep the real ApiError class (the page checks it with instanceof) and
+// replace only apiFetch, so no real backend is needed.
+vi.mock("../api/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/client")>()),
+  apiFetch: vi.fn(),
+}));
 
-const navigateMock = vi.fn();
-vi.mock("react-router-dom", async () => {
-  const actual = await vi.importActual<typeof import("react-router-dom")>(
-    "react-router-dom"
-  );
-  return {
-    ...actual,
-    useNavigate: () => navigateMock,
-  };
-});
+
+// ---- Test data, shaped like the backend's responses ----
 
 const PROGRAMS = [{ id: 1 }];
 
-// Three applicants covering: a numeric average, a lower numeric average,
-// and no verified marks at all (average: null) — enough to exercise search,
-// every filter, and the null-goes-last sort rule.
-const NDLOVU = {
-  id: 1,
-  student_number: "MLKRAN020",
-  first_name: "Ranjeet",
-  last_name: "Ndlovu",
-  source: "csc05",
-  average: 78,
+// GET /applicants/list/1 — the page finds its applicant here by Campus Id
+const LIST_ROW = {
+  id: 10,
+  student_number: "SMTJOH001",
+  application_id: 100,
   application_status: "applied",
-  decision_status: null,
+  asr_program_action: "DDEF",
+  asr_program_status: "Applicant",
+  asr_program_reason: null,
+  asr_mismatch: null,
+  average: 70, // between the thresholds below, so borderline
 };
 
-const GUMEDE = {
-  id: 2,
-  student_number: "GMDAYA001",
-  first_name: "Ayanda",
-  last_name: "Gumede",
-  source: "csc06",
-  average: 65,
-  application_status: "reviewed",
-  decision_status: "Firm Offer",
-};
-
-const SMITH = {
-  id: 3,
-  student_number: "JANSMI201",
-  first_name: "Jane",
+// GET /applicants/10
+const FULL = {
+  id: 10,
+  student_number: "SMTJOH001",
+  first_name: "John",
   last_name: "Smith",
+  email: "john.smith@example.com",
   source: "csc05",
-  average: null,
-  application_status: "decision_pending",
-  decision_status: "Conditional Offer: Change application from CSC05 to CSC06",
+  institution: null,
+  motivation_text: "I want to research machine learning.",
 };
 
-const APPLICANTS = [NDLOVU, GUMEDE, SMITH];
+// GET /marks/applicant/10
+const MARKS = [
+  { id: 1, course_id: "CSC2001F", course_name: null, mark: 72, status: "verified" },
+  { id: 2, course_id: "CSC2002S", course_name: null, mark: 68, status: "verified" },
+  { id: 3, course_id: "CSC3002F", course_name: null, mark: 70, status: "verified" },
+];
 
-function renderApplicants(role: Role = "admin") {
+// GET /criteria/1/csc05
+const CRITERIA = { threshold_accept: 75, threshold_reject: 60 };
+
+// GET /committee-votes/application/100
+const NO_VOTES = { votes: [], current_user_has_voted: false };
+
+
+type Responses = Record<string, unknown>;
+
+// Answers each apiFetch call by its path. A value that is an Error is
+// thrown instead of returned; a path that isn't listed gets a 404, like the
+// real backend for "not found" (no criteria yet, no decision yet).
+function mockBackend(overrides: Responses = {}) {
+  const responses: Responses = {
+    "/programs/": PROGRAMS,
+    "/applicants/list/1": [LIST_ROW],
+    "/applicants/10": FULL,
+    "/marks/applicant/10": MARKS,
+    "/criteria/1/csc05": CRITERIA,
+    "/committee-votes/application/100": NO_VOTES,
+    ...overrides,
+  };
+  vi.mocked(apiFetch).mockImplementation(async (path: string, init?: { method?: string }) => {
+    if (init?.method === "POST") return {};
+    if (!(path in responses)) throw new ApiError(404, "Not found");
+    const value = responses[path];
+    if (value instanceof Error) throw value;
+    return value;
+  });
+}
+
+function LocationDisplay() {
+  const location = useLocation();
+  return <div data-testid="location">{location.pathname}</div>;
+}
+
+function renderDetails(role: Role = "admin", campusID = "SMTJOH001") {
   render(
-    <MemoryRouter>
-      <Applicants role={role} />
+    <MemoryRouter initialEntries={[`/applicants/${campusID}`]}>
+      <Routes>
+        <Route path="/applicants/:campusID" element={<ApplicantDetails role={role} />} />
+        <Route path="/applicants" element={<LocationDisplay />} />
+      </Routes>
     </MemoryRouter>
   );
 }
 
-// Row order helper — returns student numbers in the order they currently
-// appear in the table body, skipping the header row.
-function currentRowOrder(): string[] {
-  const rows = screen.getAllByRole("row").slice(1); // drop <thead> row
-  return rows.map((row) => within(row).getByText(/^[A-Z0-9]+$/).textContent!);
+// Waits until the applicant's details have loaded
+async function loaded() {
+  await screen.findByText("John Smith");
 }
 
-describe("Applicants", () => {
+
+describe("ApplicantDetails", () => {
   beforeEach(() => {
     vi.mocked(apiFetch).mockReset();
-    navigateMock.mockReset();
-    vi.mocked(apiFetch)
-      .mockResolvedValueOnce(PROGRAMS) // GET /programs/
-      .mockResolvedValueOnce(APPLICANTS); // GET /applicants/list/{id}
+    mockBackend();
   });
 
-  it("loads and renders every applicant, sorted by average descending with nulls last", async () => {
-    renderApplicants();
+  it("loads the applicant and shows their full details", async () => {
+    renderDetails();
 
-    expect(await screen.findByText("3 of 3 applicants")).toBeInTheDocument();
-    expect(currentRowOrder()).toEqual([
-      "MLKRAN020", // 78
-      "GMDAYA001", // 65
-      "JANSMI201", // null -> last
+    expect(screen.getByText("Loading applicant...")).toBeInTheDocument();
+    await loaded();
+
+    // Personal information
+    expect(screen.getByText("Campus Id: SMTJOH001")).toBeInTheDocument();
+    expect(screen.getByText("john.smith@example.com")).toBeInTheDocument();
+    // Academic plan
+    expect(screen.getByText("SH001CSC05")).toBeInTheDocument();
+    // Marks and average
+    expect(screen.getByText("CSC2001F")).toBeInTheDocument();
+    expect(screen.getByText("72%")).toBeInTheDocument();
+    expect(screen.getAllByText("70%").length).toBeGreaterThan(0);
+    // Motivation
+    expect(screen.getByText("I want to research machine learning.")).toBeInTheDocument();
+  });
+
+  it("calls every backend endpoint the page needs, with the right ids", async () => {
+    renderDetails();
+    await loaded();
+
+    const paths = vi.mocked(apiFetch).mock.calls.map((call) => call[0]);
+    expect(paths).toEqual([
+      "/programs/",
+      "/applicants/list/1",
+      "/applicants/10",
+      "/marks/applicant/10",
+      "/criteria/1/csc05",
+      "/committee-votes/application/100",
+      "/decisions/application/100",
     ]);
   });
 
-  it("displays the academic plan, status, and decision columns correctly", async () => {
-    renderApplicants();
-    await screen.findByText("3 of 3 applicants");
+  it("goes back to the Applicants page when the back button is clicked", async () => {
+    renderDetails();
+    await loaded();
 
-    // academicPlanOf() -> "SH001" + source.toUpperCase()
-    expect(screen.getByText("SH001CSC05")).toBeInTheDocument(); // Ndlovu
-    expect(screen.getByText("SH001CSC06")).toBeInTheDocument(); // Gumede
+    fireEvent.click(screen.getByRole("button", { name: "Back to Applicants" }));
 
-    // formatStatus() capitalizes and un-underscores application_status...
-    expect(screen.getByText("Applied")).toBeInTheDocument();
-    expect(screen.getByText("Decision pending")).toBeInTheDocument();
-
-    // ...but decision_status is rendered raw, with no formatting at all.
-    expect(screen.getByText("Firm Offer")).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        "Conditional Offer: Change application from CSC05 to CSC06"
-      )
-    ).toBeInTheDocument();
-    // Ndlovu's decision_status is null -> renders as an em dash.
-    expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(1);
+    expect(await screen.findByTestId("location")).toHaveTextContent("/applicants");
   });
 
-  it("shows the matching applicant when searching by first name", async () => {
-    renderApplicants();
-    await screen.findByText("3 of 3 applicants");
+  it("lets a committee member choose and submit a vote", async () => {
+    renderDetails("committee_member");
+    await loaded();
 
-    const user = userEvent.setup();
-    await user.type(
-      screen.getByPlaceholderText(
-        "Search for applicant by name or applicant ID"
-      ),
-      "Ranjeet"
-    );
+    fireEvent.change(screen.getByLabelText("Your vote:"), {
+      target: { value: "reject" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Submit vote" }));
 
-    expect(screen.getByText("1 of 3 applicants")).toBeInTheDocument();
-    expect(screen.getByText("Ndlovu")).toBeInTheDocument();
-    expect(screen.queryByText("Gumede")).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(apiFetch).toHaveBeenCalledWith(
+        "/committee-votes/application/100?vote=reject",
+        { method: "POST" }
+      );
+    });
   });
 
-  it("shows the matching applicant when searching by student number", async () => {
-    renderApplicants();
-    await screen.findByText("3 of 3 applicants");
-
-    const user = userEvent.setup();
-    await user.type(
-      screen.getByPlaceholderText(
-        "Search for applicant by name or applicant ID"
-      ),
-      "GMDAYA001"
-    );
-
-    expect(screen.getByText("1 of 3 applicants")).toBeInTheDocument();
-    expect(screen.getByText("Gumede")).toBeInTheDocument();
-  });
-
-  it("shows a no-results message when nothing matches the search", async () => {
-    renderApplicants();
-    await screen.findByText("3 of 3 applicants");
-
-    const user = userEvent.setup();
-    await user.type(
-      screen.getByPlaceholderText(
-        "Search for applicant by name or applicant ID"
-      ),
-      "Nonexistent Name"
-    );
-
-    expect(
-      await screen.findByText("No applicants match your search or filters.")
-    ).toBeInTheDocument();
-  });
-
-  it("filters by application status", async () => {
-    renderApplicants();
-    await screen.findByText("3 of 3 applicants");
-
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Reviewed" }));
-
-    expect(screen.getByText("1 of 3 applicants")).toBeInTheDocument();
-    expect(screen.getByText("Gumede")).toBeInTheDocument();
-    expect(screen.queryByText("Ndlovu")).not.toBeInTheDocument();
-    expect(screen.queryByText("Smith")).not.toBeInTheDocument();
-  });
-
-  it("filters by academic plan", async () => {
-    renderApplicants();
-    await screen.findByText("3 of 3 applicants");
-
-    const user = userEvent.setup();
-    await user.selectOptions(
-      screen.getByDisplayValue("All academic plans"),
-      "SH001CSC06"
-    );
-
-    expect(screen.getByText("1 of 3 applicants")).toBeInTheDocument();
-    expect(screen.getByText("Gumede")).toBeInTheDocument();
-    expect(screen.queryByText("Ndlovu")).not.toBeInTheDocument();
-    expect(screen.queryByText("Smith")).not.toBeInTheDocument();
-  });
-
-  it("filters by decision using a startsWith match against the raw decision text", async () => {
-    renderApplicants();
-    await screen.findByText("3 of 3 applicants");
-
-    const user = userEvent.setup();
-    await user.selectOptions(
-      screen.getByDisplayValue("All decisions"),
-      "Conditional Offer"
-    );
-
-    // Smith's decision_status is "Conditional Offer: Change application
-    // from CSC05 to CSC06" — the filter must match on the PREFIX, not an
-    // exact match, per the component's own comment.
-    expect(screen.getByText("1 of 3 applicants")).toBeInTheDocument();
-    expect(screen.getByText("Smith")).toBeInTheDocument();
-    expect(screen.queryByText("Ndlovu")).not.toBeInTheDocument();
-    expect(screen.queryByText("Gumede")).not.toBeInTheDocument();
-  });
-
-  it("clears every active filter and search term at once", async () => {
-    renderApplicants();
-    await screen.findByText("3 of 3 applicants");
-
-    const user = userEvent.setup();
-    await user.type(
-      screen.getByPlaceholderText(
-        "Search for applicant by name or applicant ID"
-      ),
-      "Ranjeet"
-    );
-    await user.click(screen.getByRole("button", { name: "Applied" }));
-    await user.selectOptions(
-      screen.getByDisplayValue("All academic plans"),
-      "SH001CSC05"
-    );
-
-    expect(screen.getByText("1 of 3 applicants")).toBeInTheDocument();
-
-    await user.click(
-      screen.getByRole("button", { name: "Clear all filters" })
-    );
-
-    expect(screen.getByText("3 of 3 applicants")).toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "Clear all filters" })
-    ).not.toBeInTheDocument();
-  });
-
-  it("toggles sort direction, keeping the no-average applicant last either way", async () => {
-    renderApplicants();
-    await screen.findByText("3 of 3 applicants");
-
-    // Default is descending: 78, 65, null.
-    expect(currentRowOrder()).toEqual([
-      "MLKRAN020",
-      "GMDAYA001",
-      "JANSMI201",
-    ]);
-
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: /Sort Average/i }));
-
-    // Ascending: 65, 78 — but the null-average applicant STAYS last, it
-    // never moves to the front just because direction flipped.
-    expect(currentRowOrder()).toEqual([
-      "GMDAYA001",
-      "MLKRAN020",
-      "JANSMI201",
-    ]);
-  });
-
-  it("navigates to the applicant's detail page when a row is clicked", async () => {
-    renderApplicants();
-    const row = await screen.findByText("Ndlovu");
-
-    const user = userEvent.setup();
-    await user.click(row.closest("tr")!);
-
-    expect(navigateMock).toHaveBeenCalledWith("/applicants/MLKRAN020");
-  });
-
-  it("shows a message when no programme exists", async () => {
-    vi.mocked(apiFetch).mockReset();
-    vi.mocked(apiFetch).mockResolvedValueOnce([]); // GET /programs/ -> empty
-
-    renderApplicants();
-
-    expect(
-      await screen.findByText(
-        "No programme found. Create a programme before viewing applicants."
-      )
-    ).toBeInTheDocument();
-  });
-
-  it("shows a generic error message when the applicants fetch fails with a non-ApiError", async () => {
-    vi.mocked(apiFetch).mockReset();
-    vi.mocked(apiFetch)
-      .mockResolvedValueOnce(PROGRAMS)
-      .mockRejectedValueOnce(new Error("network down"));
-
-    renderApplicants();
-
-    expect(
-      await screen.findByText(
-        "Could not load applicants. Is the backend running?"
-      )
-    ).toBeInTheDocument();
-  });
-
-  it("shows the ApiError's own message when the applicants fetch fails with an ApiError", async () => {
-    vi.mocked(apiFetch).mockReset();
-    vi.mocked(apiFetch)
-      .mockResolvedValueOnce(PROGRAMS)
-      .mockRejectedValueOnce(new ApiError(500, "Internal server error"));
-
-    renderApplicants();
-
-    expect(
-      await screen.findByText("Internal server error")
-    ).toBeInTheDocument();
-  });
-
-  it("shows an em dash for the academic plan when source is null", async () => {
-    vi.mocked(apiFetch).mockReset();
-    vi.mocked(apiFetch).mockResolvedValueOnce(PROGRAMS).mockResolvedValueOnce([
-      {
-        id: 4,
-        student_number: "NOSRC001",
-        first_name: "No",
-        last_name: "Source",
-        source: null,
-        average: 40,
-        application_status: "applied",
-        decision_status: null,
+  it("hides the voting controls when the committee member has already voted", async () => {
+    mockBackend({
+      "/committee-votes/application/100": {
+        votes: [{ voter_id: 3, voter_name: "Member One", vote: "accept" }],
+        current_user_has_voted: true,
       },
-    ]);
+    });
 
-    renderApplicants();
-    const row = await screen.findByText("Source");
+    renderDetails("committee_member");
+    await loaded();
 
-    expect(within(row.closest("tr")!).getByText("—")).toBeInTheDocument();
+    expect(screen.getByText("You have already voted on this application.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Submit vote" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Your vote:")).not.toBeInTheDocument();
+  });
+
+  it("shows the decision form to the convener for a borderline applicant", async () => {
+    renderDetails("convener");
+    await loaded();
+
+    expect(screen.getByRole("heading", { name: "Convener Decision" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Admission Decision")).toBeInTheDocument();
+    // Nothing is chosen yet, so it can't be submitted
+    expect(screen.getByRole("button", { name: "Submit Decision" })).toBeDisabled();
+  });
+
+  it("sends the convener's chosen decision to the backend", async () => {
+    renderDetails("convener");
+    await loaded();
+
+    fireEvent.change(screen.getByLabelText("Admission Decision"), {
+      target: { value: "Firm Offer" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Submit Decision" }));
+
+    await waitFor(() => {
+      expect(apiFetch).toHaveBeenCalledWith("/decisions/", {
+        method: "POST",
+        body: {
+          application_id: 100,
+          decision_status: "Firm Offer",
+          decision_type: "convener_decision",
+          condition_text: null,
+        },
+      });
+    });
+  });
+
+  it("shows an error when no applicant has the requested Campus Id", async () => {
+    renderDetails("admin", "NOBODY999");
+
+    expect(
+      await screen.findByText("No applicant found with Campus ID NOBODY999.")
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Applicant Details")).not.toBeInTheDocument();
+  });
+
+  it("shows an error when a backend request fails", async () => {
+    mockBackend({ "/programs/": new ApiError(500, "Internal server error") });
+
+    renderDetails();
+
+    expect(await screen.findByText("Internal server error")).toBeInTheDocument();
+    // The user can still get back to the list
+    expect(screen.getByRole("button", { name: "Back to Applicants" })).toBeInTheDocument();
+  });
+
+  it("handles a pathway with no admission criteria yet without an error", async () => {
+    // No "/criteria/1/csc05" entry, so the mock answers 404, like the backend
+    mockBackend({ "/criteria/1/csc05": new ApiError(404, "Not found") });
+
+    renderDetails("convener");
+    await loaded();
+
+    expect(
+      screen.getByText("No admission criteria set yet for this pathway - nothing to classify against.")
+    ).toBeInTheDocument();
+    // A missing pathway is normal, so no error banner is shown
+    expect(screen.queryByText(/Could not load the admission criteria/)).not.toBeInTheDocument();
+    // Nothing to decide on until criteria exist
+    expect(screen.queryByRole("heading", { name: "Convener Decision" })).not.toBeInTheDocument();
   });
 });

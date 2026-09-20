@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import Criteria from "../pages/Criteria";
@@ -225,7 +225,7 @@ describe("Criteria", () => {
     );
 
     expect(
-      await screen.findByText("CSC05 — no changes to save.")
+      await screen.findByText("CSC05 - no changes to save.")
     ).toBeInTheDocument();
     expect(apiFetch).toHaveBeenCalledTimes(3); // no PATCH attempted
   });
@@ -376,5 +376,13 @@ describe("Criteria", () => {
     expect(
       screen.queryByText("CSC05 - Internal Students")
     ).not.toBeInTheDocument();
+
+    // Stays that way: nothing is loaded, so no cards or messages appear later
+    await waitFor(() => {
+      expect(apiFetch).not.toHaveBeenCalled();
+    });
+    expect(screen.queryByText("Loading criteria...")).not.toBeInTheDocument();
+    expect(screen.queryByText(/CSC05/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/CSC06/)).not.toBeInTheDocument();
   });
 });

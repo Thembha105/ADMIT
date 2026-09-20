@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Routes, Route } from "react-router-dom";
 import ASRImport from "../pages/ASRImport";
 import { apiFetch, apiUpload, ApiError } from "../api/client";
 import type { Role } from "../types";
@@ -166,7 +166,7 @@ describe("ASRImport", () => {
 
     expect(
       await screen.findByText(
-        "not-a-spreadsheet.pdf — only .xlsx, .xls or .csv files are accepted."
+        "not-a-spreadsheet.pdf - only .xlsx, .xls or .csv files are accepted."
       )
     ).toBeInTheDocument();
     expect(screen.queryByText(/^Selected:/)).not.toBeInTheDocument();
@@ -186,7 +186,7 @@ describe("ASRImport", () => {
 
     expect(
       await screen.findByText(
-        "photo.png — only .xlsx, .xls or .csv files are accepted."
+        "photo.png - only .xlsx, .xls or .csv files are accepted."
       )
     ).toBeInTheDocument();
     // A single invalid file in the batch clears the WHOLE selection, valid
@@ -261,13 +261,26 @@ describe("ASRImport", () => {
     ).toBeInTheDocument();
   });
 
-  it("redirects away and never renders the upload UI for a non-admin role", () => {
-    renderASRImport("committee_member");
+  it("redirects away and never renders the upload UI for a non-admin role", async () => {
+    render(
+      <MemoryRouter initialEntries={["/asr-import"]}>
+        <Routes>
+          <Route path="/asr-import" element={<ASRImport role="committee_member" />} />
+          <Route path="/dashboard" element={<p>Dashboard page</p>} />
+        </Routes>
+      </MemoryRouter>
+    );
 
+    // Sent to the dashboard instead
+    expect(await screen.findByText("Dashboard page")).toBeInTheDocument();
     expect(
       screen.queryByText("Upload the latest ASR spreadsheet.", {
         exact: false,
       })
     ).not.toBeInTheDocument();
+    expect(document.querySelector("input[type='file']")).toBeNull();
+    // Nothing is requested from the backend for a role that can't import
+    expect(apiFetch).not.toHaveBeenCalled();
+    expect(apiUpload).not.toHaveBeenCalled();
   });
 });

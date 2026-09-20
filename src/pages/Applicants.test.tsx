@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
@@ -39,11 +39,13 @@ vi.mock("react-router-dom", async () => {
 });
 
 
-// Test data that represents what the backend would return
+// Test data shaped like GET /applicants/list/{program_id}. It covers each
+// lifecycle Status, each kind of Decision, both academic plans, and one
+// applicant with no average yet (no verified marks).
 const mockApplicants = [
   {
     id: 1,
-    student_number: "1234567",
+    student_number: "SMTJOH001",
     first_name: "John",
     last_name: "Smith",
     source: "csc05",
@@ -53,27 +55,27 @@ const mockApplicants = [
   },
   {
     id: 2,
-    student_number: "7654321",
+    student_number: "JNSSAR002",
     first_name: "Sarah",
     last_name: "Jones",
     source: "csc06",
     average: 85,
-    application_status: "reviewed",
+    application_status: "ready_to_register",
     decision_status: "Firm Offer",
   },
   {
     id: 3,
-    student_number: "1111111",
+    student_number: "BRWMIC003",
     first_name: "Michael",
     last_name: "Brown",
     source: "csc05",
     average: 65,
-    application_status: "decision_pending",
+    application_status: "reviewed",
     decision_status: "Conditional Offer: Change application from CSC05 to CSC06",
   },
   {
     id: 4,
-    student_number: "2222222",
+    student_number: "DVSEMI004",
     first_name: "Emily",
     last_name: "Davis",
     source: "csc06",
@@ -84,520 +86,315 @@ const mockApplicants = [
 ];
 
 
+function renderApplicants() {
+  render(
+    <MemoryRouter>
+      <Applicants role="admin" />
+    </MemoryRouter>
+  );
+}
+
+// Waits until the table has loaded
+async function loaded() {
+  await screen.findByText("John");
+}
+
+// The row that contains the given text
+function rowOf(text: string) {
+  const row = screen.getByText(text).closest("tr");
+  expect(row).not.toBeNull();
+  return row as HTMLTableRowElement;
+}
+
+function searchBox() {
+  return screen.getByPlaceholderText(
+    "Search for applicant by name or Campus Id"
+  ) as HTMLInputElement;
+}
+
+function search(value: string) {
+  fireEvent.change(searchBox(), { target: { value } });
+}
+
+
 describe("Applicants page", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
 
-    // First API call:
-    // GET /programs/
-    //
-    // Second API call:
-    // GET /applicants/list/{program_id}
+    // First API call:  GET /programs/
+    // Second API call: GET /applicants/list/{program_id}
     vi.mocked(apiFetch)
       .mockResolvedValueOnce([{ id: 1 }])
       .mockResolvedValueOnce(mockApplicants);
   });
 
 
-  it("renders the Applicants page and loads applicants from the API", async () => {
+  it("loads the applicant list from the backend", async () => {
+    renderApplicants();
 
-    render(
-      <MemoryRouter>
-        <Applicants role="admin" />
-      </MemoryRouter>
-    );
+    // Loading state appears first
+    expect(screen.getByText("Loading applicants...")).toBeInTheDocument();
 
+    await loaded();
 
-    // Loading state should appear initially
-    expect(
-      screen.getByText("Loading applicants...")
-    ).toBeInTheDocument();
-
-
-    // Wait for applicant data to arrive
-    expect(
-      await screen.findByText("John")
-    ).toBeInTheDocument();
-
-
-    expect(
-      screen.getByText("Smith")
-    ).toBeInTheDocument();
-
-
-    expect(
-      screen.getByText("Sarah")
-    ).toBeInTheDocument();
-
-
-    // Check that the API was called correctly
-    expect(apiFetch).toHaveBeenNthCalledWith(
-      1,
-      "/programs/"
-    );
-
-
-    expect(apiFetch).toHaveBeenNthCalledWith(
-      2,
-      "/applicants/list/1"
-    );
-
-
-    // Four applicants should be loaded
-    expect(
-      screen.getByText("4 of 4 applicants")
-    ).toBeInTheDocument();
+    expect(screen.getByText("Sarah")).toBeInTheDocument();
+    expect(screen.getByText("Michael")).toBeInTheDocument();
+    expect(screen.getByText("Emily")).toBeInTheDocument();
+    expect(screen.getByText("4 of 4 applicants")).toBeInTheDocument();
   });
 
 
-  it("displays applicant information correctly", async () => {
-  render(
-    <MemoryRouter>
-      <Applicants role="admin" />
-    </MemoryRouter>
-  );
+  it("requests the programme details (GET /programs/)", async () => {
+    renderApplicants();
+    await loaded();
 
-  await screen.findByText("John");
+    expect(apiFetch).toHaveBeenNthCalledWith(1, "/programs/");
+  });
 
-  expect(screen.getByText("1234567")).toBeInTheDocument();
-  expect(screen.getByText("78%")).toBeInTheDocument();
 
-  const johnRow = screen.getByText("John").closest("tr");
+  it("requests the applicants for that programme (GET /applicants/list/{programId})", async () => {
+    vi.mocked(apiFetch)
+      .mockReset()
+      .mockResolvedValueOnce([{ id: 7 }])
+      .mockResolvedValueOnce(mockApplicants);
 
-  expect(johnRow).not.toBeNull();
-  expect(johnRow).toHaveTextContent("SH001CSC05");
-  expect(johnRow).toHaveTextContent("Applied");
+    renderApplicants();
+    await loaded();
 
-});
+    expect(apiFetch).toHaveBeenNthCalledWith(2, "/applicants/list/7");
+    expect(apiFetch).toHaveBeenCalledTimes(2);
+  });
+
+
+  it("displays each applicant's name and surname", async () => {
+    renderApplicants();
+    await loaded();
+
+    expect(rowOf("John")).toHaveTextContent("Smith");
+    expect(rowOf("Sarah")).toHaveTextContent("Jones");
+    expect(rowOf("Michael")).toHaveTextContent("Brown");
+    expect(rowOf("Emily")).toHaveTextContent("Davis");
+  });
+
+
+  it("displays each applicant's Campus Id", async () => {
+    renderApplicants();
+    await loaded();
+
+    expect(rowOf("John")).toHaveTextContent("SMTJOH001");
+    expect(rowOf("Sarah")).toHaveTextContent("JNSSAR002");
+    expect(rowOf("Michael")).toHaveTextContent("BRWMIC003");
+    expect(rowOf("Emily")).toHaveTextContent("DVSEMI004");
+  });
+
+
+  it("displays each applicant's academic plan", async () => {
+    renderApplicants();
+    await loaded();
+
+    expect(rowOf("John")).toHaveTextContent("SH001CSC05");
+    expect(rowOf("Sarah")).toHaveTextContent("SH001CSC06");
+  });
+
+
+  it("displays each applicant's average, and a dash when there is none yet", async () => {
+    renderApplicants();
+    await loaded();
+
+    expect(rowOf("John")).toHaveTextContent("78%");
+    expect(rowOf("Sarah")).toHaveTextContent("85%");
+    expect(rowOf("Emily")).toHaveTextContent("—");
+    expect(rowOf("Emily")).not.toHaveTextContent("%");
+  });
+
+
+  it("displays each application's status", async () => {
+    renderApplicants();
+    await loaded();
+
+    expect(rowOf("John")).toHaveTextContent("Applied");
+    expect(rowOf("Michael")).toHaveTextContent("Reviewed");
+    expect(rowOf("Sarah")).toHaveTextContent("Ready to register");
+  });
+
+
+  it("displays each application's decision exactly as stored", async () => {
+    renderApplicants();
+    await loaded();
+
+    expect(rowOf("Sarah")).toHaveTextContent("Firm Offer");
+    expect(rowOf("Michael")).toHaveTextContent(
+      "Conditional Offer: Change application from CSC05 to CSC06"
+    );
+    // No decision yet
+    expect(rowOf("John")).toHaveTextContent("—");
+  });
+
 
   it("searches applicants by first name", async () => {
+    renderApplicants();
+    await loaded();
 
-    render(
-      <MemoryRouter>
-        <Applicants role="admin" />
-      </MemoryRouter>
-    );
+    search("Sarah");
 
-
-    await screen.findByText("John");
-
-
-    const searchInput = screen.getByPlaceholderText(
-      "Search for applicant by name or applicant ID"
-    );
-
-
-    fireEvent.change(searchInput, {
-      target: {
-        value: "Sarah",
-      },
-    });
-
-
-    expect(
-      screen.getByText("Sarah")
-    ).toBeInTheDocument();
-
-
-    expect(
-      screen.queryByText("John")
-    ).not.toBeInTheDocument();
-
-
-    expect(
-      screen.getByText("1 of 4 applicants")
-    ).toBeInTheDocument();
+    expect(screen.getByText("Sarah")).toBeInTheDocument();
+    expect(screen.queryByText("John")).not.toBeInTheDocument();
+    expect(screen.getByText("1 of 4 applicants")).toBeInTheDocument();
   });
 
 
   it("searches applicants by surname", async () => {
+    renderApplicants();
+    await loaded();
 
-    render(
-      <MemoryRouter>
-        <Applicants role="admin" />
-      </MemoryRouter>
-    );
+    search("Brown");
 
-
-    await screen.findByText("John");
-
-
-    const searchInput = screen.getByPlaceholderText(
-      "Search for applicant by name or applicant ID"
-    );
-
-
-    fireEvent.change(searchInput, {
-      target: {
-        value: "Brown",
-      },
-    });
-
-
-    expect(
-      screen.getByText("Michael")
-    ).toBeInTheDocument();
-
-
-    expect(
-      screen.getByText("Brown")
-    ).toBeInTheDocument();
-
-
-    expect(
-      screen.queryByText("John")
-    ).not.toBeInTheDocument();
+    expect(screen.getByText("Michael")).toBeInTheDocument();
+    expect(screen.queryByText("John")).not.toBeInTheDocument();
+    expect(screen.getByText("1 of 4 applicants")).toBeInTheDocument();
   });
 
 
-  it("searches applicants by campus ID", async () => {
+  it("searches applicants by Campus Id", async () => {
+    renderApplicants();
+    await loaded();
 
-    render(
-      <MemoryRouter>
-        <Applicants role="admin" />
-      </MemoryRouter>
-    );
+    search("JNSSAR002");
 
-
-    await screen.findByText("John");
-
-
-    const searchInput = screen.getByPlaceholderText(
-      "Search for applicant by name or applicant ID"
-    );
-
-
-    fireEvent.change(searchInput, {
-      target: {
-        value: "7654321",
-      },
-    });
-
-
-    expect(
-      screen.getByText("Sarah")
-    ).toBeInTheDocument();
-
-
-    expect(
-      screen.queryByText("John")
-    ).not.toBeInTheDocument();
+    expect(screen.getByText("Sarah")).toBeInTheDocument();
+    expect(screen.queryByText("John")).not.toBeInTheDocument();
+    expect(screen.getByText("1 of 4 applicants")).toBeInTheDocument();
   });
 
 
   it("shows a message when no applicant matches the search", async () => {
+    renderApplicants();
+    await loaded();
 
-    render(
-      <MemoryRouter>
-        <Applicants role="admin" />
-      </MemoryRouter>
-    );
-
-
-    await screen.findByText("John");
-
-
-    const searchInput = screen.getByPlaceholderText(
-      "Search for applicant by name or applicant ID"
-    );
-
-
-    fireEvent.change(searchInput, {
-      target: {
-        value: "DoesNotExist",
-      },
-    });
-
+    search("DoesNotExist");
 
     expect(
-      screen.getByText(
-        "No applicants match your search or filters."
-      )
+      screen.getByText("No applicants match your search or filters.")
     ).toBeInTheDocument();
+    expect(screen.getByText("0 of 4 applicants")).toBeInTheDocument();
   });
 
 
   it("filters applicants by application status", async () => {
+    renderApplicants();
+    await loaded();
 
-    render(
-      <MemoryRouter>
-        <Applicants role="admin" />
-      </MemoryRouter>
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Reviewed" }));
 
-
-    await screen.findByText("John");
-
-
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Reviewed",
-      })
-    );
-
-
-    expect(
-      screen.getByText("Sarah")
-    ).toBeInTheDocument();
-
-
-    expect(
-      screen.queryByText("John")
-    ).not.toBeInTheDocument();
-
-
-    expect(
-      screen.getByText("1 of 4 applicants")
-    ).toBeInTheDocument();
+    expect(screen.getByText("Michael")).toBeInTheDocument();
+    expect(screen.queryByText("John")).not.toBeInTheDocument();
+    expect(screen.queryByText("Sarah")).not.toBeInTheDocument();
+    expect(screen.getByText("1 of 4 applicants")).toBeInTheDocument();
   });
 
 
   it("filters applicants by academic plan", async () => {
+    renderApplicants();
+    await loaded();
 
-    render(
-      <MemoryRouter>
-        <Applicants role="admin" />
-      </MemoryRouter>
-    );
-
-
-    await screen.findByText("John");
-
-
-    const academicPlanSelect = screen.getByDisplayValue(
-      "All academic plans"
-    );
-
-
-    fireEvent.change(academicPlanSelect, {
-      target: {
-        value: "SH001CSC06",
-      },
+    fireEvent.change(screen.getByLabelText("Academic plan"), {
+      target: { value: "SH001CSC06" },
     });
 
-
-    expect(
-      screen.getByText("Sarah")
-    ).toBeInTheDocument();
-
-
-    expect(
-      screen.getByText("Emily")
-    ).toBeInTheDocument();
-
-
-    expect(
-      screen.queryByText("John")
-    ).not.toBeInTheDocument();
-
-
-    expect(
-      screen.getByText("2 of 4 applicants")
-    ).toBeInTheDocument();
+    expect(screen.getByText("Sarah")).toBeInTheDocument();
+    expect(screen.getByText("Emily")).toBeInTheDocument();
+    expect(screen.queryByText("John")).not.toBeInTheDocument();
+    expect(screen.getByText("2 of 4 applicants")).toBeInTheDocument();
   });
 
 
   it("filters applicants by decision", async () => {
+    renderApplicants();
+    await loaded();
 
-    render(
-      <MemoryRouter>
-        <Applicants role="admin" />
-      </MemoryRouter>
-    );
-
-
-    await screen.findByText("John");
-
-
-    const decisionSelect = screen.getByDisplayValue(
-      "All decisions"
-    );
-
-
-    fireEvent.change(decisionSelect, {
-      target: {
-        value: "Conditional Offer",
-      },
+    // "Conditional Offer" also matches the longer stored wording
+    fireEvent.change(screen.getByLabelText("Decision"), {
+      target: { value: "Conditional Offer" },
     });
 
-
-    expect(
-      screen.getByText("Michael")
-    ).toBeInTheDocument();
-
-
-    expect(
-      screen.queryByText("Sarah")
-    ).not.toBeInTheDocument();
-
-
-    expect(
-      screen.getByText("1 of 4 applicants")
-    ).toBeInTheDocument();
+    expect(screen.getByText("Michael")).toBeInTheDocument();
+    expect(screen.queryByText("Sarah")).not.toBeInTheDocument();
+    expect(screen.getByText("1 of 4 applicants")).toBeInTheDocument();
   });
 
 
   it("clears all active filters", async () => {
+    renderApplicants();
+    await loaded();
 
-  render(
-    <MemoryRouter>
-      <Applicants role="admin" />
-    </MemoryRouter>
-  );
+    fireEvent.click(screen.getByRole("button", { name: "Reviewed" }));
+    fireEvent.change(screen.getByLabelText("Academic plan"), {
+      target: { value: "SH001CSC05" },
+    });
+    expect(screen.getByText("1 of 4 applicants")).toBeInTheDocument();
 
-  await screen.findByText("John");
+    fireEvent.click(screen.getByRole("button", { name: "Clear all filters" }));
 
-
-  // Activate the Reviewed status filter
-  fireEvent.click(
-    screen.getByRole("button", {
-      name: "Reviewed",
-    })
-  );
-
-
-  // Only Sarah should remain
-  expect(
-    screen.getByText("Sarah")
-  ).toBeInTheDocument();
-
-  expect(
-    screen.queryByText("John")
-  ).not.toBeInTheDocument();
-
-
-  // Clear the active filter
-  fireEvent.click(
-    screen.getByRole("button", {
-      name: "Clear all filters",
-    })
-  );
-
-
-  // All applicants should be visible again
-  expect(
-    screen.getByText("4 of 4 applicants")
-  ).toBeInTheDocument();
-
-  expect(
-    screen.getByText("John")
-  ).toBeInTheDocument();
-
-  expect(
-    screen.getByText("Sarah")
-  ).toBeInTheDocument();
-});
-
-  it("sorts applicants by average", async () => {
-
-    render(
-      <MemoryRouter>
-        <Applicants role="admin" />
-      </MemoryRouter>
-    );
-
-
-    await screen.findByText("John");
-
-
-    const rows = screen.getAllByRole("row");
-
-
-    // Header row + applicant rows
-    // Highest average should initially appear first.
-    expect(rows[1]).toHaveTextContent("Sarah");
-    expect(rows[2]).toHaveTextContent("John");
-
-
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Sort Average ↕",
-      })
-    );
-
-
-    const sortedRows = screen.getAllByRole("row");
-
-
-    // Lowest average should now appear first.
-    expect(sortedRows[1]).toHaveTextContent("Michael");
-    expect(sortedRows[2]).toHaveTextContent("John");
+    expect(screen.getByText("4 of 4 applicants")).toBeInTheDocument();
+    expect(screen.getByText("John")).toBeInTheDocument();
+    expect(screen.getByText("Sarah")).toBeInTheDocument();
+    expect(
+      (screen.getByLabelText("Academic plan") as HTMLSelectElement).value
+    ).toBe("All academic plans");
   });
 
 
-  it("navigates to applicant details when an applicant is clicked", async () => {
+  it("sorts applicants by average, keeping applicants without an average last", async () => {
+    renderApplicants();
+    await loaded();
 
-    render(
-      <MemoryRouter>
-        <Applicants role="admin" />
-      </MemoryRouter>
-    );
+    // Highest average first by default; no average goes last
+    let rows = screen.getAllByRole("row");
+    expect(rows[1]).toHaveTextContent("Sarah");
+    expect(rows[2]).toHaveTextContent("John");
+    expect(rows[3]).toHaveTextContent("Michael");
+    expect(rows[4]).toHaveTextContent("Emily");
+
+    fireEvent.click(screen.getByRole("button", { name: "Sort Average ↕" }));
+
+    // Lowest average first; still no average last
+    rows = screen.getAllByRole("row");
+    expect(rows[1]).toHaveTextContent("Michael");
+    expect(rows[2]).toHaveTextContent("John");
+    expect(rows[3]).toHaveTextContent("Sarah");
+    expect(rows[4]).toHaveTextContent("Emily");
+  });
 
 
-    await screen.findByText("John");
+  it("navigates to the applicant's details page when an applicant is clicked", async () => {
+    renderApplicants();
+    await loaded();
 
+    fireEvent.click(rowOf("John"));
 
-    const applicantRow = screen
-      .getByText("John")
-      .closest("tr");
-
-
-    expect(applicantRow).not.toBeNull();
-
-
-    fireEvent.click(applicantRow!);
-
-
-    expect(mockNavigate).toHaveBeenCalledWith(
-      "/applicants/1234567"
-    );
+    expect(mockNavigate).toHaveBeenCalledWith("/applicants/SMTJOH001");
   });
 
 
   it("displays an API error when loading applicants fails", async () => {
-
     vi.mocked(apiFetch)
       .mockReset()
-      .mockRejectedValue(
-        new ApiError(
-          500,
-          "Internal server error"
-        )
-      );
+      .mockRejectedValue(new ApiError(500, "Internal server error"));
 
+    renderApplicants();
 
-    render(
-      <MemoryRouter>
-        <Applicants role="admin" />
-      </MemoryRouter>
-    );
-
-
-    expect(
-      await screen.findByText("Internal server error")
-    ).toBeInTheDocument();
-
-
-    expect(
-      screen.queryByText("Loading...")
-    ).not.toBeInTheDocument();
+    expect(await screen.findByText("Internal server error")).toBeInTheDocument();
+    expect(screen.queryByText("Loading applicants...")).not.toBeInTheDocument();
   });
 
 
   it("displays an error when no programme exists", async () => {
-
     vi.mocked(apiFetch)
       .mockReset()
       .mockResolvedValueOnce([]);
 
-
-    render(
-      <MemoryRouter>
-        <Applicants role="admin" />
-      </MemoryRouter>
-    );
-
+    renderApplicants();
 
     expect(
       await screen.findByText(
@@ -605,60 +402,24 @@ describe("Applicants page", () => {
       )
     ).toBeInTheDocument();
 
-
+    // It never asks for applicants when there is no programme
     expect(apiFetch).toHaveBeenCalledTimes(1);
-
-
-    expect(
-      screen.queryByText("John")
-    ).not.toBeInTheDocument();
+    expect(screen.queryByText("John")).not.toBeInTheDocument();
   });
 
 
   it("clears the search using the X button", async () => {
+    renderApplicants();
+    await loaded();
 
-    render(
-      <MemoryRouter>
-        <Applicants role="admin" />
-      </MemoryRouter>
-    );
+    search("Sarah");
+    expect(screen.getByText("1 of 4 applicants")).toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole("button", { name: "x" }));
 
-    await screen.findByText("John");
-
-
-    const searchInput = screen.getByPlaceholderText(
-      "Search for applicant by name or applicant ID"
-    );
-
-
-    fireEvent.change(searchInput, {
-      target: {
-        value: "Sarah",
-      },
-    });
-
-
-    expect(
-      screen.getByText("1 of 4 applicants")
-    ).toBeInTheDocument();
-
-
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "x",
-      })
-    );
-
-
-    expect(
-      screen.getByText("4 of 4 applicants")
-    ).toBeInTheDocument();
-
-
-    expect(
-      (searchInput as HTMLInputElement).value
-    ).toBe("");
+    expect(screen.getByText("4 of 4 applicants")).toBeInTheDocument();
+    expect(searchBox().value).toBe("");
+    // The X button disappears once the search is empty
+    expect(screen.queryByRole("button", { name: "x" })).not.toBeInTheDocument();
   });
-
 });

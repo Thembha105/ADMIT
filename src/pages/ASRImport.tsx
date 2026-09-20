@@ -1,7 +1,9 @@
 import React, { useState, useEffect } from "react";
+import { Navigate } from "react-router-dom";
 import "../index.css";
 import Sidebar from "../components/Sidebar";
 import type { Role } from "../types";
+import { canImportASR } from "../types";
 import { apiFetch, apiUpload, ApiError } from "../api/client";
 
 // Matches the real backend's Program shape (GET /api/programs/).
@@ -33,7 +35,8 @@ interface ASRImportProps {
   role: Role;
 }
 
-// Admin-only: App.tsx's route only lets admins reach this page.
+// Admin-only. App.tsx's route already keeps other roles out, and the page
+// also redirects them itself (see the check just before the return below).
 function ASRImport({ role }: ASRImportProps) {
   // Fetches the real list from GET /api/programs/ and defaults to the first one. (considers programs being added in future)
   const [programs, setPrograms] = useState<Program[]>([]);
@@ -44,6 +47,8 @@ function ASRImport({ role }: ASRImportProps) {
   const [programsError, setProgramsError] = useState<string | null>(null);
 
   useEffect(() => {
+    // Other roles are redirected below, so there is nothing to load for them
+    if (!canImportASR(role)) return;
     apiFetch<Program[]>("/programs/")
       .then((data) => {
         setPrograms(data);
@@ -59,7 +64,7 @@ function ASRImport({ role }: ASRImportProps) {
         );
       })
       .finally(() => setLoadingPrograms(false));
-  }, []);
+  }, [role]);
 
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
 
@@ -131,6 +136,13 @@ function ASRImport({ role }: ASRImportProps) {
     } finally {
       setIsUploading(false);
     }
+  }
+
+  // Non-admins are sent to the dashboard and never see the upload form.
+  // This comes after every hook, so React always calls the hooks in the
+  // same order (returning before them would break the Rules of Hooks).
+  if (!canImportASR(role)) {
+    return <Navigate to="/dashboard" replace />;
   }
 
   return (

@@ -13,6 +13,28 @@ vi.mock("../api/client", () => ({
 
 const mockedApiFetch = vi.mocked(apiFetch);
 
+// Shaped like GET /stats/program/{id} (stats_service.get_program_stats).
+// Every count is different, so each card can be checked by its own number.
+const STATS = {
+  total: 142,
+  internal: 98,
+  external: 44,
+  applied: 100,
+  reviewed: 12,
+  ready_to_register: 9,
+  under_review: 21,
+  conditional_offers: 15,
+  firm_offers: 30,
+  rejected: 5,
+  no_decision_yet: 71,
+};
+
+// The number shown on the card with this label
+function cardValue(label: string): string {
+  const card = screen.getByText(label).closest(".dashboard-card");
+  return card?.querySelector(".dashboard-value")?.textContent ?? "";
+}
+
 describe("Dashboard", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -27,19 +49,7 @@ describe("Dashboard", () => {
           code: "CSC",
         },
       ])
-      .mockResolvedValueOnce({
-        total: 142,
-        internal: 98,
-        external: 44,
-        applied: 100,
-        reviewed: 76,
-        decision_pending: 20,
-        under_review: 10,
-        conditional_offers: 15,
-        firm_offers: 30,
-        rejected: 5,
-        no_decision_yet: 20,
-      });
+      .mockResolvedValueOnce(STATS);
 
     render(
       <MemoryRouter>
@@ -50,17 +60,19 @@ describe("Dashboard", () => {
     // Programme name is displayed
     expect(
       await screen.findByText(
-        "Overview of current admissions — Computer Science Honours (CSC)"
+        "Overview of current admissions - Computer Science Honours (CSC)"
       )
     ).toBeInTheDocument();
 
-    // Important dashboard statistics are displayed
-    expect(screen.getByText("142")).toBeInTheDocument();
-    expect(screen.getByText("98")).toBeInTheDocument();
-    expect(screen.getByText("44")).toBeInTheDocument();
-    expect(screen.getByText("76")).toBeInTheDocument();
-    expect(screen.getByText("15")).toBeInTheDocument();
-    expect(screen.getByText("30")).toBeInTheDocument();
+    // Each card shows its own statistic
+    expect(cardValue("Total Applicants")).toBe("142");
+    expect(cardValue("Internal (CSC05)")).toBe("98");
+    expect(cardValue("External (CSC06)")).toBe("44");
+    expect(cardValue("Reviewed (Committee only)")).toBe("12");
+    expect(cardValue("Under Committee Review")).toBe("21");
+    expect(cardValue("Conditional Offers")).toBe("15");
+    expect(cardValue("Firm Offers")).toBe("30");
+    expect(cardValue("Rejected")).toBe("5");
 
     // Check that the correct API endpoints were called
     expect(mockedApiFetch).toHaveBeenNthCalledWith(1, "/programs/");
@@ -86,6 +98,8 @@ describe("Dashboard", () => {
         "Could not load statistics. Is the backend running?"
       )
     ).toBeInTheDocument();
+    // No numbers are made up: the cards stay on "-"
+    expect(cardValue("Total Applicants")).toBe("-");
   });
 
   it("shows an error when no programme exists", async () => {
@@ -117,19 +131,7 @@ describe("Dashboard", () => {
           code: "CSC",
         },
       ])
-      .mockResolvedValueOnce({
-        total: 142,
-        internal: 98,
-        external: 44,
-        applied: 100,
-        reviewed: 76,
-        decision_pending: 20,
-        under_review: 10,
-        conditional_offers: 15,
-        firm_offers: 30,
-        rejected: 5,
-        no_decision_yet: 20,
-      });
+      .mockResolvedValueOnce(STATS);
 
     render(
       <MemoryRouter>

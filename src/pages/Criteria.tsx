@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import "../index.css";
 import Sidebar from "../components/Sidebar";
 import type { Role } from "../types";
-import { canEditCriteria } from "../types";
+import { canEditCriteria, canViewCriteria } from "../types";
 // shared API client, same one every other wired page uses.
 import { apiFetch, ApiError } from "../api/client";
 
@@ -59,6 +59,8 @@ const PATHWAYS: { value: "csc05" | "csc06"; label: string }[] = [
 function Criteria({ role }: CriteriaProps) {
   // Every role can view this page; only the convener edits (see App.tsx / types.ts)
   const isEditor = canEditCriteria(role);
+  // Every real role can view this page; anything else gets only the header
+  const isViewer = canViewCriteria(role);
 
   const [programId, setProgramId] = useState<number | null>(null);
 
@@ -121,6 +123,8 @@ function Criteria({ role }: CriteriaProps) {
   }
 
   useEffect(() => {
+    // Nothing to load for a role that isn't allowed to see criteria
+    if (!isViewer) return;
     let cancelled = false;
 
     async function load() {
@@ -174,7 +178,7 @@ function Criteria({ role }: CriteriaProps) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [isViewer]);
 
   function updateDraft(pathway: string, field: "accept" | "reject", value: string) {
     setDrafts((current) => ({
@@ -393,6 +397,22 @@ function Criteria({ role }: CriteriaProps) {
       </div>
     );
   };
+
+  // A role that can't view criteria sees only the page header — no cards,
+  // no messages. This comes after every hook (Rules of Hooks).
+  if (!isViewer) {
+    return (
+      <div className="app">
+        <Sidebar role={role} active="criteria" />
+        <main className="main">
+          <div className="page-header">
+            <p className="page-subheader">Honours Admissions</p>
+            <h1>Admissions Criteria</h1>
+          </div>
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className="app">

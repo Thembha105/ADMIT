@@ -51,6 +51,12 @@ def update_program(db, program_id: int, updates: dict, updated_by: int) -> Progr
     if program is None:
         raise ValueError(f"No program found with id {program_id}")
  
+    if updates.get("convener_id") is not None:
+        from app.models import User, UserRole
+        convener = db.get(User, updates["convener_id"])
+        if convener is None or convener.role != UserRole.CONVENER:
+            raise ValueError(f"User {updates['convener_id']} is not a convener.")
+
     for field_name, new_value in updates.items():
         if new_value is not None and getattr(program, field_name, None) != new_value:
             audit_service.log_change(

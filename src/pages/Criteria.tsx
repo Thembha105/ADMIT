@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import "../index.css";
 import Sidebar from "../components/Sidebar";
 import type { Role } from "../types";
-import { canEditCriteria, canViewCriteria } from "../types";
+import { canEditCriteria } from "../types";
 // shared API client, same one every other wired page uses.
 import { apiFetch, ApiError } from "../api/client";
 
@@ -44,14 +44,21 @@ interface CriteriaProps {
 const MAX_ACCEPT_THRESHOLD = 100;
 const MIN_REJECT_THRESHOLD = 50;
 
+interface Draft {
+  accept: string;
+  reject: string;
+}
+
+const EMPTY_DRAFT: Draft = { accept: "", reject: "" };
+
 const PATHWAYS: { value: "csc05" | "csc06"; label: string }[] = [
   { value: "csc05", label: "CSC05 - Internal Students" },
   { value: "csc06", label: "CSC06 - External Students" },
 ];
 
 function Criteria({ role }: CriteriaProps) {
+  // Every role can view this page; only the convener edits (see App.tsx / types.ts)
   const isEditor = canEditCriteria(role);
-  const isViewer = canViewCriteria(role);
 
   const [programId, setProgramId] = useState<number | null>(null);
 
@@ -62,9 +69,9 @@ function Criteria({ role }: CriteriaProps) {
   });
 
   // Editable draft values per pathway
-  const [drafts, setDrafts] = useState<Record<string, { accept: string; reject: string }>>({
-    csc05: { accept: "", reject: "" },
-    csc06: { accept: "", reject: "" },
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({
+    csc05: EMPTY_DRAFT,
+    csc06: EMPTY_DRAFT,
   });
 
   /* Per-pathway qualifying counts, fetched alongside the criteria and
@@ -82,21 +89,34 @@ function Criteria({ role }: CriteriaProps) {
   // Which pathway is mid-save, so only that button pressed shows "Saving..." 
   const [saving, setSaving] = useState<string | null>(null);
 
-  /*fetches one pathway's qualifying counts. A 404 means that pathway
-   has no criteria saved yet, which is a normal state (the card shows the
-   "not set" message instead), so it clears the counts rather than erroring.*/
+  // ADDED: messages clear themselves after a few seconds. The timer is kept
+  // so a newer message isn't cleared early by an older message's timer.
+  const messageTimer = useRef<number | null>(null);
+  function flash(kind: "saved" | "error", text: string, ms = 3000) {
+    if (messageTimer.current !== null) window.clearTimeout(messageTimer.current);
+    setSaveMessage(kind === "saved" ? text : "");
+    setErrorMessage(kind === "error" ? text : "");
+    messageTimer.current = window.setTimeout(() => {
+      setSaveMessage("");
+      setErrorMessage("");
+    }, ms);
+  }
+  useEffect(() => () => {
+    if (messageTimer.current !== null) window.clearTimeout(messageTimer.current);
+  }, []);
+
+  /*fetches one pathway's qualifying counts. CHANGED: never throws — the
+   counts are extra information, so if they can't be loaded the card simply
+   doesn't show them, instead of the whole page (or a save that actually
+   worked) reporting an error. A 404 means no criteria saved yet.*/
   async function refreshSummary(id: number, pathway: string) {
     try {
       const summary = await apiFetch<QualificationSummary>(
         `/criteria/${id}/${pathway}/qualification-summary`
       );
       setSummaries((current) => ({ ...current, [pathway]: summary }));
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 404) {
-        setSummaries((current) => ({ ...current, [pathway]: null }));
-        return;
-      }
-      throw err;
+    } catch {
+      setSummaries((current) => ({ ...current, [pathway]: null }));
     }
   }
 
@@ -122,9 +142,9 @@ function Criteria({ role }: CriteriaProps) {
         if (cancelled) return;
 
         const byPathway: Record<string, CriteriaRow | null> = { csc05: null, csc06: null };
-        const draftValues: Record<string, { accept: string; reject: string }> = {
-          csc05: { accept: "", reject: "" },
-          csc06: { accept: "", reject: "" },
+        const draftValues: Record<string, Draft> = {
+          csc05: EMPTY_DRAFT,
+          csc06: EMPTY_DRAFT,
         };
         for (const row of rows) {
           byPathway[row.source] = row;
@@ -176,26 +196,22 @@ function Criteria({ role }: CriteriaProps) {
 
     if (draft.accept.trim() === "" || draft.reject.trim() === "" ||
         Number.isNaN(accept) || Number.isNaN(reject)) {
-      setErrorMessage("Thresholds must be numbers.");
-      setTimeout(() => setErrorMessage(""), 3000);
+      flash("error", "Thresholds must be numbers.");
       return;
     }
     /* the allowed range. The input boxes' min/max only limit the
      spinner arrows  a typed value can still go past them, so the range is
     checked here before anything is sent (and again on the backend).*/
     if (accept > MAX_ACCEPT_THRESHOLD) {
-      setErrorMessage(`Accept threshold cannot be more than ${MAX_ACCEPT_THRESHOLD}%.`);
-      setTimeout(() => setErrorMessage(""), 3000);
+      flash("error", `Accept threshold cannot be more than ${MAX_ACCEPT_THRESHOLD}%.`);
       return;
     }
     if (reject < MIN_REJECT_THRESHOLD) {
-      setErrorMessage(`Reject threshold cannot be lower than ${MIN_REJECT_THRESHOLD}%.`);
-      setTimeout(() => setErrorMessage(""), 3000);
+      flash("error", `Reject threshold cannot be lower than ${MIN_REJECT_THRESHOLD}%.`);
       return;
     }
     if (accept <= reject) {
-      setErrorMessage("Accept threshold must be greater than reject threshold.");
-      setTimeout(() => setErrorMessage(""), 3000);
+      flash("error", "Accept threshold must be greater than reject threshold.");
       return;
     }
 
@@ -215,8 +231,7 @@ function Criteria({ role }: CriteriaProps) {
         if (reject !== existing.threshold_reject) body.threshold_reject = reject;
 
         if (Object.keys(body).length === 0) {
-          setSaveMessage(`${pathway.toUpperCase()} - no changes to save.`);
-          setTimeout(() => setSaveMessage(""), 3000);
+          flash("saved", `${pathway.toUpperCase()} - no changes to save.`);
           setSaving(null);
           return;
         }
@@ -245,13 +260,13 @@ function Criteria({ role }: CriteriaProps) {
        backend (criteria_service.recalculate_all_decisions) - the old
        message ("saved successfully!") didn't say that, and it matters:
        this isn't a cosmetic save, it can change real decisions.*/
-      setSaveMessage(
-        `${pathway.toUpperCase()} criteria saved. Applications on this pathway have been re-evaluated.`
+      flash(
+        "saved",
+        `${pathway.toUpperCase()} criteria saved. Applications on this pathway have been re-evaluated.`,
+        4000
       );
-      setTimeout(() => setSaveMessage(""), 4000);
     } catch (err) {
-      setErrorMessage(err instanceof ApiError ? err.message : "Save failed. Please try again.");
-      setTimeout(() => setErrorMessage(""), 4000);
+      flash("error", err instanceof ApiError ? err.message : "Save failed. Please try again.", 4000);
     } finally {
       setSaving(null);
     }
@@ -262,24 +277,13 @@ function Criteria({ role }: CriteriaProps) {
     setDrafts((current) => ({
       ...current,
       [pathway]: existing
-        ? { accept: String(existing.threshold_accept), reject: String(existing.threshold_reject) }
-        : { accept: "", reject: "" },
+        ? {
+            accept: String(existing.threshold_accept),
+            reject: String(existing.threshold_reject),
+          }
+        : EMPTY_DRAFT,
     }));
     setErrorMessage("");
-  }
-
-  if (!isViewer) {
-    return (
-      <div className="app">
-        <Sidebar role={role} active="criteria" />
-        <main className="main">
-          <div className="page-header">
-            <p className="page-subheader">Honours Admissions</p>
-            <h1>Admissions Criteria</h1>
-          </div>
-        </main>
-      </div>
-    );
   }
 
   const renderPathwayCard = (pathway: "csc05" | "csc06", title: string) => {
@@ -368,6 +372,7 @@ function Criteria({ role }: CriteriaProps) {
                   className="form-input"
                 />
               </div>
+
 
               <div className="form-buttons">
                 <button

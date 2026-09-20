@@ -4,11 +4,13 @@
 """
 decision_service.py
  
-Records AdmissionDecision entries. An Application can have multiple decisions
-over time (see AdmissionDecision's docstring in models.py — decisions get
-revisited as new marks arrive or criteria change), so there's deliberately no
-"update a decision" function here — recording a decision always means adding
-a new one, matching schemas/decision.py's design (no DecisionUpdate schema).
+Records admission decisions and produces the Decisions export for the
+faculty.
+
+Each application has ONE AdmissionDecision row. record_decision() creates it
+or updates it in place, and every change is written to the audit log, so the
+history of a decision lives in AuditLog. decision_status holds the decision
+in ASR's own words (e.g. "Firm Offer").
 """
  
 from datetime import datetime, timezone
@@ -27,9 +29,9 @@ def record_decision(
     """
     Records the decision for an application.
 
-    decision_status is the decision in ASR's own words (e.g.
+    CHANGED: decision_status is the decision in ASR's own words (e.g.
     "Conditional Offer: Change application from CSC05 to CSC06"), stored as
-    given and exported unchanged. decision_reason has been removed.
+    given and exported unchanged.
 
     An application keeps exactly ONE decision row, updated in place, instead
     of accumulating a row per re-evaluation; the unique constraint on
@@ -45,6 +47,12 @@ def record_decision(
     decision_status = (decision_status or "").strip()
     if not decision_status:
         raise ValueError("decision_status is required")
+
+    # ADDED: a clear 400 instead of a database foreign-key error (a 500 on
+    # Postgres) when the application doesn't exist.
+    from app.models import Application
+    if db.get(Application, application_id) is None:
+        raise ValueError(f"No application found with id {application_id}")
 
     decision = get_latest_decision(db, application_id)
 
@@ -94,7 +102,7 @@ def _sync_application_status(db, application_id: int, changed_by: int | None) ->
 
 def get_latest_decisions_bulk(db, application_ids: list[int]) -> dict[int, AdmissionDecision]:
     """
-    The same answer as calling get_latest_decision() once per
+    ADDED: the same answer as calling get_latest_decision() once per
     application, but in ONE query for the whole set.
 
     Same round-trip reasoning as the bulk helpers in mark_service: "latest
@@ -121,6 +129,9 @@ def get_latest_decisions_bulk(db, application_ids: list[int]) -> dict[int, Admis
             .order_by(AdmissionDecision.decision_date.asc(), AdmissionDecision.id.asc())
             .all()
         )
+        # Ascending order means the last seen per application is the latest —
+        # the same rule as get_latest_decision()'s decisions[-1]. id breaks
+        # ties, since rows written in one batch can share a timestamp.
         for decision in decisions:
             latest_by_application[decision.application_id] = decision
 
@@ -186,6 +197,9 @@ def get_program_decisions(db, program_id: int, status_filter: str | None = None)
     from app.models import Application
 
     applications = db.query(Application).filter_by(program_id=program_id).all()
+
+    # CHANGED: was get_latest_decision() inside the loop — one query per
+    # application. Same results, 1 query instead of N.
     latest_by_application = get_latest_decisions_bulk(db, [a.id for a in applications])
 
     results = []
@@ -199,25 +213,53 @@ def get_program_decisions(db, program_id: int, status_filter: str | None = None)
     return results
 
 
-def get_export_file_path(db, program_id: int) -> str:
-    """
-    ADDED: where this programme's Decisions export for today is written.
-
-    Split out so export_to_asr() (which writes the file) and the download
-    endpoint (which serves it) agree on one path without either re-deriving
-    it — that agreement is what lets a download reuse the file the export run
-    already produced instead of rebuilding the whole workbook a second time.
-    """
+def get_export_dir() -> str:
+    """Where export files are kept: EXPORT_DIR, or the system temp folder."""
     import os
-    from datetime import datetime, timezone
+    import tempfile
+
+    export_dir = os.getenv("EXPORT_DIR") or os.path.join(tempfile.gettempdir(), "admit_exports")
+    os.makedirs(export_dir, exist_ok=True)
+    return export_dir
+
+
+def _export_file_prefix(db, program_id: int) -> str:
     from app.models import Program
 
     program = db.get(Program, program_id)
-    program_code = program.code if program else str(program_id)
-    export_dir = os.getenv("EXPORT_DIR", "/tmp/admit_exports")
-    os.makedirs(export_dir, exist_ok=True)
-    date_str = datetime.now(timezone.utc).date().isoformat()
-    return os.path.join(export_dir, f"Decisions-{program_code}-{date_str}.xlsx")
+    return f"Decisions-{program.code if program else program_id}-"
+
+
+def get_export_file_path(db, program_id: int) -> str:
+    """
+    Where a new Decisions export is written.
+
+    CHANGED: every export run gets its own file (date AND time in the name).
+    It used to be one file per programme per day, so a second export the
+    same day overwrote the first, and a later Download served whatever the
+    last export happened to contain (e.g. only one filtered plan).
+    """
+    import os
+    from datetime import datetime, timezone
+
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d-%H%M%S-%f")
+    return os.path.join(get_export_dir(), f"{_export_file_prefix(db, program_id)}{stamp}.xlsx")
+
+
+def find_export_file(db, program_id: int, file_name: str) -> str | None:
+    """
+    ADDED: the path of an earlier export run of this programme, by the file
+    name export_to_asr() returned — or None. Only a bare file name with this
+    programme's prefix is accepted, so a request can't reach other files.
+    """
+    import os
+
+    if not file_name or os.path.basename(file_name) != file_name:
+        return None
+    if not file_name.startswith(_export_file_prefix(db, program_id)) or not file_name.endswith(".xlsx"):
+        return None
+    path = os.path.join(get_export_dir(), file_name)
+    return path if os.path.isfile(path) else None
 
 
 def get_export_download_name() -> str:
@@ -325,9 +367,14 @@ def export_to_asr(db, program_id: int, exported_by: int, **filters) -> dict:
 
     audit_service.log_changes_bulk(db, audit_entries)
 
+    import os
+
     return {
         "exported_count": len(decisions),
         "file_path": file_path,
+        # ADDED: the Decisions page downloads exactly this run's file by name
+        "file_name": os.path.basename(file_path),
+        "download_name": get_export_download_name(),
         "message": f"{len(decisions)} decisions exported successfully",
     }
 
@@ -346,9 +393,14 @@ def get_ranked_applicants_for_decision(db, program_id: int) -> list[dict]:
     applicant_ids = [a.applicant_id for a in applications]
     ranked = ranking_service.rank_applicants(db, program_id, applicant_ids)
 
+    # CHANGED: names in one query instead of one db.get() per applicant
+    applicants_by_id = {
+        a.id: a for a in db.query(Applicant).filter(Applicant.id.in_(applicant_ids))
+    } if applicant_ids else {}
+
     results = []
     for rank, entry in enumerate(ranked, start=1):
-        applicant = db.get(Applicant, entry["applicant_id"])
+        applicant = applicants_by_id.get(entry["applicant_id"])
         results.append({
             "applicant_id": entry["applicant_id"],
             "name": f"{applicant.first_name} {applicant.last_name}" if applicant else None,

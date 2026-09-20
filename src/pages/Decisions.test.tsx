@@ -31,9 +31,11 @@ const EXPORT_ROWS = [
     "First Name": "Thabo", "Decision": "Firm Offer", "New": true,
   },
 ];
-//  export calls are recorded so tests can check which filters were sent.
+
+// ADDED: mismatches and export are stubbed too; export calls are recorded
+// so tests can check which filters were sent.
 function stubBackend(rows: object[] = EXPORT_ROWS, mismatches: object[] = []) {
-  const fetchMock = vi.fn(async (url: string) => {
+  const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
     const body = url.endsWith("/programs/")
       ? [{ id: 1, name: "CS Honours", code: "CSC3003S" }]
       : url.includes("/decisions/export/1/preview")

@@ -48,6 +48,7 @@ routers own the transaction, not services.
  
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import logging
 import time
  
 from app.models import (
@@ -61,6 +62,8 @@ from app.models import (
     MarkStatus,
 )
 from app.services import audit_service
+
+logger = logging.getLogger(__name__)
  
  
 # RESULT TYPES:
@@ -83,6 +86,7 @@ class ImportResult:
     marks_updated: int = 0
     rows_skipped: int = 0
     rows_not_cs_honours: int = 0  # ADDED: ASR rows for other programmes, ignored on purpose
+    dual_plan_students: set = field(default_factory=set)  # ADDED: Campus Ids with both a CSC05 and a CSC06 row
     flagged: list[FlaggedRow] = field(default_factory=list)
     sheets_detected: list[str] = field(default_factory=list)  # for the preview screen
     unrecognized_sheets: list[str] = field(default_factory=list)  # sheets we couldn't identify — surfaced, not silently dropped
@@ -198,13 +202,17 @@ def _parse_uct_marks_sheet(rows: list[dict]) -> tuple[list[dict], list[str]]:
             raw_mark = row.get(course_id)
             if raw_mark in (None, "", " "):
                 continue
-           
+            # CHANGED: was an inline isdigit() check that just flagged and
+            # skipped every non-numeric value. Now routes through
+            # _resolve_mark_value so OSS/PA/SP/UP become a 50.0 baseline
+            # instead of being dropped — see that function's docstring for
+            # the full reasoning and what's deliberately excluded.
             mark_value, _ = _resolve_mark_value(raw_mark)
             if mark_value is None:
                 # e.g. "47F" or a class symbol — not a numeric mark and
                 # not a recognised pass symbol either, skip and flag
                 # rather than crash or guess.
-                invalid.append(f"Non-numeric mark '{raw_mark}' for {student_number}/{course_id}")
+                invalid.append(f"Invalid mark '{raw_mark}' for {student_number}/{course_id} (not a number from 0 to 100)")
                 continue
             parsed.append({
                 "student_number": student_number,
@@ -229,12 +237,22 @@ def _parse_it_processing_sheet(rows: list[dict]) -> tuple[list[dict], list[str]]
             raw_mark = row.get(course_id)
             if raw_mark in (None, "", " "):
                 continue
+            # CHANGED: same _resolve_mark_value routing as
+            # _parse_uct_marks_sheet — see that function's comment.
             mark_value, _ = _resolve_mark_value(raw_mark)
             if mark_value is None:
-                invalid.append(f"Non-numeric mark '{raw_mark}' for {student_number}/{course_id}")
+                invalid.append(f"Invalid mark '{raw_mark}' for {student_number}/{course_id} (not a number from 0 to 100)")
                 continue
             marks.append({"course_name": course_id, "mark": mark_value, "source": MarkSource.EXTERNAL})
 
+        # ADDED: read the applicant's previous institution from the real
+        # column name confirmed against actual ASR export data — despite
+        # being labeled "Prev University+Degree", every sampled value was
+        # a plain institution name (e.g. "University of Ghana"), no degree
+        # title mixed in. Only institution is captured here; there's no
+        # column on Applicant for a previous degree TITLE as text (only
+        # the boolean correct_prev_degree/degree_completed flags below,
+        # which come from separate columns and were already working).
         institution = row.get("Prev University+Degree") or None
 
         parsed.append({
@@ -243,6 +261,12 @@ def _parse_it_processing_sheet(rows: list[dict]) -> tuple[list[dict], list[str]]
                 "has_min_viable_marks": _to_bool(row.get("HasMinViableMarks")),
                 "correct_prev_degree": _to_bool(row.get("CorrectPrevDegree")),
                 "degree_completed": _to_bool(row.get("DegreeCompleted")),
+                # ADDED: "institution" rides in this same dict even though
+                # it isn't a screening flag — _import_it_processing_rows()
+                # applies every key in "screening" generically via setattr,
+                # matched by field name against the Applicant model, so
+                # adding it here is enough; no change needed to the
+                # function that consumes this dict.
                 "institution": institution,
             },
             "marks": marks,
@@ -256,11 +280,33 @@ def _to_bool(value) -> bool | None:
         return None
     return str(value).strip().upper() in ("Y", "YES", "TRUE", "1")
 
+
+# ADDED: result symbols that represent a genuine pass but carry no numeric
+# score at all — per the university's own "Explanation of Codes and
+# Symbols Used" guide: PA (pass, certain postgrad courses graded
+# pass/fail only), UP (unclassified/condoned pass), SP (pass via
+# supplementary exam), OSS (subminima failed but a supplementary exam was
+# awarded — still an open, passing-track outcome, not a firm fail).
+#
+# Team decision: these should still count toward an applicant's average
+# rather than vanish from it, since a real pass shouldn't be silently
+# dropped just because it has no percentage attached — recorded as a flat
+# 50.0 baseline instead.
+#
+# Deliberately NOT included: the class symbols "1"/"2+"/"2-"/"3" — those
+# aren't blank scores, they're a different encoding of a real percentage
+# range (e.g. "1" = First Class, 75-100%), and "1"/"3" specifically look
+# like plain digits, so folding them into this baseline-50 rule would
+# silently misclassify a first-class pass as a near-failing one. Left
+# alone on purpose — same as every fail code and administrative code
+# (F, FS, DPR, AB, etc.), which still get flagged and skipped, not
+# baselined, since 50 isn't a defensible stand-in for any of those either.
 BASELINE_PASS_SYMBOLS = {"OSS", "PA", "SP", "UP"}
+
 
 def _resolve_mark_value(raw_mark) -> tuple[float | None, bool]:
     """
-    turns one spreadsheet cell into a numeric mark, applying the
+    ADDED: turns one spreadsheet cell into a numeric mark, applying the
     BASELINE_PASS_SYMBOLS rule above. Returns (value, was_baseline):
       - a real number, or a numeric-looking string -> (float(value), False)
       - one of BASELINE_PASS_SYMBOLS -> (50.0, True)
@@ -280,7 +326,12 @@ def _resolve_mark_value(raw_mark) -> tuple[float | None, bool]:
             return 50.0, True
         if not stripped.replace(".", "", 1).isdigit():
             return None, False
-    return float(raw_mark), False
+    value = float(raw_mark)
+    # ADDED: a percentage outside 0-100 is a typo (e.g. 750) — flag and skip
+    # it rather than letting it into an average.
+    if not 0 <= value <= 100:
+        return None, False
+    return value, False
 
 
 def _parse_motivations_sheet(rows: list[dict], headers: list) -> tuple[list[dict], list[str]]:
@@ -308,10 +359,13 @@ def _parse_motivations_sheet(rows: list[dict], headers: list) -> tuple[list[dict
  
 #DB HELPERS — to prevent blindly inserting :
 #N.B Upsert - updates a record if it exists or inserts a new record if it does not.
+
+ 
+ 
  
 def _mark_key(applicant_id: int, source, course_id, course_name) -> tuple:
     """
-    builds the dict key used by the pre-fetched mark cache. Mirrors
+    ADDED: builds the dict key used by the pre-fetched mark cache. Mirrors
     exactly the lookup _upsert_mark used to do as a database query — UCT
     marks are identified by course_id, external marks by course_name (see
     _upsert_mark's docstring for why the keying differs by source).
@@ -322,7 +376,7 @@ def _mark_key(applicant_id: int, source, course_id, course_name) -> tuple:
 
 def _build_mark_cache(db, applicant_ids: list[int]) -> dict:
     """
-    one bulk query fetching every existing mark belonging to the
+    ADDED: one bulk query fetching every existing mark belonging to the
     applicants a sheet touches, keyed the same way _upsert_mark looks marks
     up. Replaces the per-mark SELECT that _upsert_mark used to run itself —
     that was ~800 round-trips per marks sheet (~160s at the ~200ms latency
@@ -339,7 +393,7 @@ def _build_mark_cache(db, applicant_ids: list[int]) -> dict:
 
 def _backfill_applicant_institution(db, applicant: Applicant, prev_institution: str | None, changed_by: int | None) -> None:
     """
-    Fills Applicant.institution from a mark's prev_institution, but
+    ADDED: fills Applicant.institution from a mark's prev_institution, but
     only when the applicant doesn't have one recorded yet.
 
     Applicant.institution and Mark.prev_institution are two different
@@ -385,7 +439,7 @@ def _upsert_mark(db, applicant: Applicant, mark_row: dict, imported_by: int,
     marks_created apart from marks_updated — a plain "did anything change" boolean
     conflates the two and leaves marks_updated permanently at zero.
 
-    Performance: two round-trips per mark have been removed.
+    CHANGED (performance): two round-trips per mark have been removed.
       1. The db.query(Mark).filter_by(...).first() lookup is gone — the
          caller now pre-fetches all relevant marks in one bulk query
          (_build_mark_cache) and passes the dict in.
@@ -496,7 +550,7 @@ def _flush_pending_mark_audits(db, pending_audits: list, imported_by: int) -> No
 
 # DEDUPLICATION : re-derives what the "Extracted" sheet currently computes by hand
 
-def deduplicate(db, applicant_ids: list[int]) -> list[FlaggedRow]:
+def deduplicate(db, applicant_ids: list[int], dual_plan_students: set | None = None) -> list[FlaggedRow]:
     """
     Flags applicants who need manual admin attention:
       - Applied to both CSC05 and CSC06 (two Application rows, same applicant)
@@ -541,8 +595,12 @@ def deduplicate(db, applicant_ids: list[int]) -> list[FlaggedRow]:
     applicants_with_uct_marks = {row[0] for row in uct_mark_rows}
 
     flagged = []
+    dual_plan_students = dual_plan_students or set()
     for applicant in applicants:
-        if application_counts.get(applicant.id, 0) > 1:
+        # CHANGED: a student's CSC05 and CSC06 rows share ONE application in
+        # this programme, so counting applications never found them. The
+        # ASR import now records who had both plans (dual_plan_students).
+        if application_counts.get(applicant.id, 0) > 1 or applicant.student_number in dual_plan_students:
             flagged.append(FlaggedRow(
                 student_number=applicant.student_number,
                 reason="Applied to more than one programme (CSC05 + CSC06)",
@@ -619,12 +677,6 @@ def _import_asr_rows(db, rows: list[dict], program_id: int, imported_by: int,
     -> flush once -> ids now exist -> write their audit entries AND build
     the applications that reference them -> flush once -> write the
     applications' audit entries.
-
-    NOTE: _get_or_create_applicant() and _get_or_create_application() are no
-    longer called from anywhere after this change (this was their only call
-    site). They're left in place for now rather than deleted, since they
-    document the original per-row semantics this function now implements in
-    bulk — worth removing in a later cleanup pass if nothing else adopts them.
     """
     parsed, invalid = _parse_asr_sheet(rows)
     result.rows_skipped += len(invalid)
@@ -632,6 +684,13 @@ def _import_asr_rows(db, rows: list[dict], program_id: int, imported_by: int,
 
     if not parsed:
         return
+
+    # ADDED: remember who has both a CSC05 and a CSC06 row, for the
+    # "applied to both" flag in deduplicate().
+    plans_by_student: dict = {}
+    for row in parsed:
+        plans_by_student.setdefault(row["student_number"], set()).add(row["source"])
+    result.dual_plan_students |= {sn for sn, plans in plans_by_student.items() if len(plans) > 1}
 
     # ADDED: students often apply to both CSC05 and CSC06 (one row each,
     # "Choice" FRST / SCND). A new applicant's pathway is taken from the
@@ -980,6 +1039,8 @@ def import_snapshot(db, files: list, program_id: int, imported_by: int) -> Impor
     result = ImportResult()
     touched_applicant_ids: set[int] = set()
 
+    # Step 1: identify every sheet in every uploaded file.
+    sheets = []
     for filename, workbook in files:
         for sheet_name in workbook.sheetnames:
             headers, rows = _read_sheet(workbook[sheet_name])
@@ -996,30 +1057,36 @@ def import_snapshot(db, files: list, program_id: int, imported_by: int) -> Impor
                 continue
 
             result.sheets_detected.append(f"{filename}:{sheet_name} ({sheet_type})")
+            sheets.append((sheet_name, sheet_type, headers, rows))
 
-            # ADDED (temporary): per-sheet timing — see docstring note.
-            _t_sheet = time.perf_counter()
+    # Step 2: import them — CHANGED: ASR sheets always first, whatever order
+    # the files were uploaded in. Only the ASR creates applicants, so a marks
+    # sheet processed before it skipped every student the same upload was
+    # about to create.
+    import_order = {"asr": 0, "uct_marks": 1, "it_processing": 1, "motivations": 2}
+    sheets.sort(key=lambda sheet: import_order.get(sheet[1], 3))
 
-            if sheet_type == "asr":
-                _import_asr_rows(db, rows, program_id, imported_by, result, touched_applicant_ids)
-            elif sheet_type == "uct_marks":
-                _import_uct_marks_rows(db, rows, imported_by, result, touched_applicant_ids)
-            elif sheet_type == "it_processing":
-                _import_it_processing_rows(db, rows, imported_by, result, touched_applicant_ids)
-            elif sheet_type == "motivations":
-                _import_motivations_rows(db, rows, headers, imported_by, result, touched_applicant_ids)
+    for sheet_name, sheet_type, headers, rows in sheets:
+        _t_sheet = time.perf_counter()
 
-            print(f"[TIMING] sheet '{sheet_name}' ({sheet_type}, {len(rows)} rows) "
-                  f"took {time.perf_counter() - _t_sheet:.1f}s")
+        if sheet_type == "asr":
+            _import_asr_rows(db, rows, program_id, imported_by, result, touched_applicant_ids)
+        elif sheet_type == "uct_marks":
+            _import_uct_marks_rows(db, rows, imported_by, result, touched_applicant_ids)
+        elif sheet_type == "it_processing":
+            _import_it_processing_rows(db, rows, imported_by, result, touched_applicant_ids)
+        elif sheet_type == "motivations":
+            _import_motivations_rows(db, rows, headers, imported_by, result, touched_applicant_ids)
 
-    # ADDED (temporary): deduplicate timing — this step was identified as a
-    # likely major cost (it previously ran 2-3 queries per applicant).
+        logger.info("Import: sheet '%s' (%s, %d rows) took %.1fs",
+                    sheet_name, sheet_type, len(rows), time.perf_counter() - _t_sheet)
+
     _t_dedup = time.perf_counter()
-    result.flagged = deduplicate(db, list(touched_applicant_ids))
-    print(f"[TIMING] deduplicate ({len(touched_applicant_ids)} applicants) "
-          f"took {time.perf_counter() - _t_dedup:.1f}s")
+    result.flagged = deduplicate(db, list(touched_applicant_ids), result.dual_plan_students)
+    logger.info("Import: deduplicate (%d applicants) took %.1fs",
+                len(touched_applicant_ids), time.perf_counter() - _t_dedup)
 
-    print(f"[TIMING] import_snapshot TOTAL: {time.perf_counter() - _t_total:.1f}s")
+    logger.info("Import: total %.1fs", time.perf_counter() - _t_total)
     return result
 
 
@@ -1143,4 +1210,4 @@ def preview_import(db, program_id: int, files: list) -> dict:
         "unrecognized_sheets": unrecognized,
         "errors": [],
         "warnings": warnings,
-    }
+    }

@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import "../index.css";
 import Sidebar from "../components/Sidebar";
 import type { Role } from "../types";
+import { canExportDecisions } from "../types";
 import { apiDownload, apiFetch, ApiError } from "../api/client";//calling backend to downlaod
 
 
@@ -11,9 +12,12 @@ interface Program {
   id: number; //Only the id is needed to know which programme's decisions to show and export.
 }
 
+// POST /decisions/export/{program_id}
 interface ExportResult {
   exported_count: number;
   file_path: string;
+  file_name: string;      // this export run's file — what Download fetches
+  download_name: string;  // ASR's name for it, e.g. "Decisions - 2026-09-20.xlsx"
   message: string;
 }
 
@@ -23,11 +27,12 @@ interface ExportRow {
   "Last Name": string;
   "First Name": string;
   "Decision": string; // stored wording from the DB
-  //not yet sent to the faculty, and not already in the latest ASR
+  // ADDED: not yet sent to the faculty, and not already in the latest ASR
   "New"?: boolean;
 }
 
-//  GET /decisions/mismatches/{program_id} where this system and the faculty's records (latest ASR) disagree
+// ADDED: GET /decisions/mismatches/{program_id} — where this system and the
+// faculty's records (latest ASR) disagree
 interface Mismatch {
   "Campus Id": string;
   "Last Name": string;
@@ -61,15 +66,9 @@ function badgeModifier(decision: string): string {
   return "";
 }
 
-// ASR's download filename, backend returns the file when it is downloaded.
-function exportFileName(): string {
-  return `Decisions - ${new Date().toISOString().split("T")[0]}.xlsx`;
-}
-
 function Decisions({ role }: DecisionsProps) {
-  // The backend grants "export_decisions" to both admin 
-  
-  const canExport = role === "admin";
+  // Only admins export (backend permission "export_decisions")
+  const canExport = canExportDecisions(role);
 
   const navigate = useNavigate();
 
@@ -82,7 +81,8 @@ function Decisions({ role }: DecisionsProps) {
   const [academicPlan, setAcademicPlan] = useState("All academic plans");
   const [sortDesc, setSortDesc] = useState(true);
   const [showFilter, setShowFilter] = useState(true);
-  
+  // ADDED: the spec's workflow sends only NEW decisions to the faculty each
+  // time, so this starts on; untick it to see and export everything.
   const [onlyNew, setOnlyNew] = useState(true);
   const [mismatches, setMismatches] = useState<Mismatch[]>([]);
   const [showMismatches, setShowMismatches] = useState(false);
@@ -93,6 +93,24 @@ function Decisions({ role }: DecisionsProps) {
   const [exportError, setExportError] = useState("");
   const [exporting, setExporting] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState("");
+
+  // Reads the export's own rows (so the table is exactly what the file will
+  // contain) and the faculty-record mismatches. Used on load and again after
+  // an export, so rows just sent stop showing as "New".
+  async function loadDecisions(id: number, isCancelled: () => boolean = () => false) {
+    const exportRows = await apiFetch<ExportRow[]>(`/decisions/export/${id}/preview`);
+    if (isCancelled()) return;
+    setRows(exportRows);
+
+    // Loaded on its own so a failure here never hides the decisions themselves.
+    try {
+      const found = await apiFetch<Mismatch[]>(`/decisions/mismatches/${id}`);
+      if (!isCancelled() && Array.isArray(found)) setMismatches(found);
+    } catch {
+      if (!isCancelled()) setMismatches([]);
+    }
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -109,22 +127,7 @@ function Decisions({ role }: DecisionsProps) {
 
         const firstProgramId = programs[0].id;
         setProgramId(firstProgramId);
-
-        // reads the export's own rows rather than assembling them here from the applicants list 
-        const exportRows = await apiFetch<ExportRow[]>(
-          `/decisions/export/${firstProgramId}/preview`
-        );
-        if (cancelled) return;
-
-        setRows(exportRows);
-
-        // disagreements with the faculty's records so it loads failure itself.
-        try {
-          const found = await apiFetch<Mismatch[]>(`/decisions/mismatches/${firstProgramId}`);
-          if (!cancelled && Array.isArray(found)) setMismatches(found);
-        } catch {
-          if (!cancelled) setMismatches([]);
-        }
+        await loadDecisions(firstProgramId, () => cancelled);
       } catch (err) {
         if (cancelled) return;
         setLoadError(
@@ -166,7 +169,8 @@ function Decisions({ role }: DecisionsProps) {
   const activeFilterCount =
     activeCategories.length + (academicPlan !== "All academic plans" ? 1 : 0);
 
-  // the rows the export will write- the Decision, Academic Plan and New filters, but not the search box (search is only for finding someone)
+  // ADDED: the rows the export will write — the Decision, Academic Plan and
+  // New filters, but not the search box (search is only for finding someone)
   const exportable = useMemo(
     () =>
       rows.filter(
@@ -216,7 +220,8 @@ function Decisions({ role }: DecisionsProps) {
     setExporting(true);
     setExportError("");
     try {
-      //the export uses the page's filters, so each stage can be sent as its own list (e.g. only new Firm Offers for SH001CSC05)
+      // ADDED: the export uses the page's filters, so each stage can be
+      // sent as its own list (e.g. only new Firm Offers for SH001CSC05)
       const params = new URLSearchParams();
       if (onlyNew) params.set("only_new", "true");
       activeCategories.forEach((decision) => params.append("decision", decision));
@@ -228,7 +233,11 @@ function Decisions({ role }: DecisionsProps) {
         { method: "POST" }
       );
       setExportResult(result);
+      setDownloadError("");
       setShowExport(true);
+      // The exported rows are no longer "New" — refresh so they can't be
+      // exported a second time by accident.
+      await loadDecisions(programId);
     } catch (err) {
       setExportError(
         err instanceof ApiError
@@ -240,14 +249,16 @@ function Decisions({ role }: DecisionsProps) {
     }
   }
 
-  // Downloads the .xlsx the export and triggers a real browser save
+  // Downloads exactly the file this export run wrote, and triggers a real
+  // browser save
   async function handleDownload() {
-    if (programId === null) return;
+    if (programId === null || exportResult === null) return;
 
     setDownloading(true);
+    setDownloadError("");
     try {
       const { blob, filename } = await apiDownload(
-        `/decisions/export/${programId}/download`
+        `/decisions/export/${programId}/download?file=${encodeURIComponent(exportResult.file_name)}`
       );
       const url = window.URL.createObjectURL(blob);
       const link = document.createElement("a");
@@ -258,7 +269,7 @@ function Decisions({ role }: DecisionsProps) {
       link.remove();
       window.URL.revokeObjectURL(url);
     } catch (err) {
-      alert(err instanceof ApiError ? err.message : "Could not download the export file.");
+      setDownloadError(err instanceof ApiError ? err.message : "Could not download the export file.");
     } finally {
       setDownloading(false);
     }
@@ -292,6 +303,7 @@ function Decisions({ role }: DecisionsProps) {
                 value={searchDecision}
                 onChange={(e) => setSearchDecision(e.target.value)}
                 placeholder="Search by name or Campus Id"
+                aria-label="Search decisions"
                 className="search-input"
               />
 
@@ -321,7 +333,7 @@ function Decisions({ role }: DecisionsProps) {
                 className="sort-button"
                 onClick={() => setSortDesc((current) => !current)}
               >
-                Sort Decision 
+                Sort Decision {sortDesc ? "A–Z" : "Z–A"}
               </button>
             </div>
 
@@ -352,6 +364,7 @@ function Decisions({ role }: DecisionsProps) {
 
                   <select
                     value={academicPlan}
+                    aria-label="Academic plan"
                     onChange={(e) => setAcademicPlan(e.target.value)}
                     className="filter-select"
                   >
@@ -406,14 +419,10 @@ function Decisions({ role }: DecisionsProps) {
                   </p>
                   {exportError && <p className="error-message">{exportError}</p>}
                 </>
-              ) : (
-                <p className="permission-info">
-
-                </p>
-              )}
+              ) : null}
             </div>
 
-            {/* where this system and the faculty's records disagree */}
+            {/* ADDED: where this system and the faculty's records disagree */}
             {mismatches.length > 0 && (
               <div className="asr-mismatch-panel">
                 <button
@@ -526,8 +535,8 @@ function Decisions({ role }: DecisionsProps) {
                 </p>
 
                 <div className="export-file">
-                  {/*ASR's filename format to show it is a decision */}
-                  <p className="export-filename">📄 {exportFileName()}</p>
+                  {/* ASR's own filename format, as sent by the backend */}
+                  <p className="export-filename">📄 {exportResult?.download_name}</p>
                 </div>
 
                 <button
@@ -538,6 +547,7 @@ function Decisions({ role }: DecisionsProps) {
                 >
                   {downloading ? "Downloading..." : "Download"}
                 </button>
+                {downloadError && <p className="error-message">{downloadError}</p>}
               </div>
 
               <button

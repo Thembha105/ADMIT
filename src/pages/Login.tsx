@@ -70,9 +70,9 @@ function Login({ onLogin }: LoginProps) {
         <h1>Admit</h1>
         <p>Postgraduate Admissions Management System</p>
 
-        <label htmlFor="username">Username</label>
+        <label htmlFor="login-username">Username</label>
         <input
-          id="username"
+          id="login-username"
           type="text"
           value={username}
           onChange={(e) => setUsername(e.target.value)}
@@ -85,10 +85,10 @@ function Login({ onLogin }: LoginProps) {
           autoCorrect="off"
           disabled={isSubmitting}
         />
- 
-        <label htmlFor="password">Password</label>
+
+        <label htmlFor="login-password">Password</label>
         <input
-          id="password"
+          id="login-password"
           type="password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}

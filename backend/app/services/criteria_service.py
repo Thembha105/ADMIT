@@ -53,6 +53,32 @@ MAX_ACCEPT_THRESHOLD = 100.0
 MIN_REJECT_THRESHOLD = 50.0
 
 
+# ADDED: the courses a course list may contain — the four CS courses in the
+# UCT marks sheet and the ITApplicationProcessing sheet.
+COUNTABLE_COURSES = ("CSC2001F", "CSC2002S", "CSC3002F", "CSC3003S")
+
+
+def validate_weighting_rules(source: ApplicantPathway, weighting_rules: dict | None) -> None:
+    """
+    ADDED: checks a course list ({"included_courses": [...]}) before saving.
+    Only the four CS courses are allowed, at least one must be chosen, and a
+    UCT (CSC05) list needs at least 3 — UCT applicants are ranked on their
+    best 3 courses, so with fewer none of them could ever be ranked.
+    """
+    if not weighting_rules:
+        return
+    courses = weighting_rules.get("included_courses")
+    if courses is None:
+        return
+    unknown = [c for c in courses if c not in COUNTABLE_COURSES]
+    if unknown:
+        raise ValueError(f"Unknown course(s): {', '.join(unknown)}. Allowed: {', '.join(COUNTABLE_COURSES)}.")
+    if len(set(courses)) < 1:
+        raise ValueError("Choose at least one course to count.")
+    if source == ApplicantPathway.CSC05 and len(set(courses)) < 3:
+        raise ValueError("UCT (CSC05) applicants are ranked on their best 3 courses, so choose at least 3.")
+
+
 def validate_criteria(threshold_accept: float, threshold_reject: float) -> None:
     """
     Raises ValueError if the thresholds don't make sense together.
@@ -93,6 +119,7 @@ def create_criteria(
     exists for this programme AND pathway" is.
     """
     validate_criteria(threshold_accept, threshold_reject)
+    validate_weighting_rules(source, weighting_rules)
 
     if get_criteria(db, program_id, source) is not None:
         raise ValueError(
@@ -152,6 +179,7 @@ def update_criteria(
     new_accept = threshold_accept if threshold_accept is not None else criteria.threshold_accept
     new_reject = threshold_reject if threshold_reject is not None else criteria.threshold_reject
     validate_criteria(new_accept, new_reject)
+    validate_weighting_rules(source, weighting_rules)
 
     updates = {
         "threshold_accept": threshold_accept,
@@ -172,17 +200,18 @@ def recalculate_all_decisions(db, program_id: int, source: ApplicantPathway,
                               triggered_by: int | None = None) -> list:
     """
     Re-runs classification for every application in this programme belonging
-    to the given pathway, against the (just-updated) criteria, and records a
-    new AdmissionDecision wherever the classification changed.
+    to the given pathway, against the current criteria, and writes the
+    automated decision ("Firm Offer" / "Deny: Not competitive" /
+    "Under Review") wherever the classification changed.
 
-    Called by the criteria router right after update_criteria() — changing a
-    threshold can silently invalidate every prior accept/reject call, so this
-    makes re-evaluation automatic rather than relying on someone remembering
-    to re-run it by hand.
+    Called whenever something that affects it changes: criteria created or
+    edited (criteria router), and marks typed in, imported or verified (via
+    recalculate_program / recalculate_for_applicant below).
 
-    Only ADDS a decision when the classification differs from the current
-    latest one, keeping the AdmissionDecision history meaningful rather than
-    one new entry per application on every threshold tweak.
+    Each application keeps ONE decision row, updated in place, and only when
+    the classification actually changed; every change is audit-logged.
+    Decisions made by people (convener_decision, committee_vote) are never
+    overwritten.
 
     CHANGED: now scoped to a pathway. Criteria are per-pathway, so changing
     the CSC06 thresholds must not re-evaluate CSC05 applicants — their
@@ -249,11 +278,17 @@ def recalculate_all_decisions(db, program_id: int, source: ApplicantPathway,
         "borderline": DecisionStatus.UNDER_REVIEW,
     }
 
+    # CHANGED: an application keeps exactly ONE decision row, so a changed
+    # classification overwrites the existing row instead of inserting another.
+    # Re-evaluations used to append, which left a single student with a dozen
+    # rows after a few threshold edits.
     now = datetime.now(timezone.utc)
     new_decisions = []
     audit_entries = []
 
     for application in applications:
+        # ADDED: skip applicants on the other pathway — their criteria are
+        # unchanged, so re-classifying them here would be incorrect.
         if pathway_by_applicant.get(application.applicant_id) != source:
             continue
 
@@ -266,6 +301,17 @@ def recalculate_all_decisions(db, program_id: int, source: ApplicantPathway,
             continue  # no_criteria / no_verified_marks — nothing to record yet
 
         latest = latest_by_application.get(application.id)
+
+        # ADDED: never overturn a human decision. Recalculation exists to
+        # re-apply automated classification after a threshold change — it
+        # must not silently supersede a completed committee vote or a
+        # convener's direct decision, both of which are authoritative.
+        # Without this, changing any threshold would quietly revert every
+        # human decision on that pathway back to an automated one.
+        #
+        # This guard matters MORE now that decisions are updated in place:
+        # overwriting a committee vote would destroy it outright, where
+        # appending a row at least left the vote recoverable underneath.
         if latest is not None and latest.decision_type in ("committee_vote", "convener_decision"):
             continue
 
@@ -314,9 +360,10 @@ def recalculate_all_decisions(db, program_id: int, source: ApplicantPathway,
         } for decision in new_decisions)
         updated.extend(new_decisions)
 
-    # ADDED: a changed decision can move the Status column (e.g. an automatic
-    # Firm Offer makes the applicant Ready to register). Votes are looked up
-    # once for the whole batch rather than per application.
+    # ADDED: keep the Status column in step with the changed decisions (see
+    # application_service.lifecycle_status — an automated decision on its
+    # own leaves an applicant "applied"). Votes are looked up once for the
+    # whole batch rather than per application.
     if updated:
         from app.models import CommitteeVote
         changed_ids = {d.application_id for d in updated}
@@ -360,7 +407,11 @@ def get_ranking_preview(db, program_id: int, source: ApplicantPathway) -> dict:
     convener picking a threshold cares about a handful of round numbers
     (70, 72, 75...), not a continuous curve.
 
-    Applies the pathway's course-inclusion rule when computing
+    CHANGED: scoped to a pathway. Since CSC05 and CSC06 have separate
+    thresholds, a combined preview would be meaningless — it would show
+    counts across a cohort that will be judged by two different rules.
+
+    Also now applies the pathway's course-inclusion rule when computing
     averages, so the preview reflects the same numbers real ranking will use.
     A preview computed from a different set of marks than the actual decisions
     would actively mislead the convener it exists to inform.
@@ -372,6 +423,7 @@ def get_ranking_preview(db, program_id: int, source: ApplicantPathway) -> dict:
     if not applications:
         return {"average_min": None, "average_max": None, "applicants_total": 0, "thresholds": []}
 
+    # ADDED: bulk pathway lookup, then filter to this pathway only.
     all_applicant_ids = [a.applicant_id for a in applications]
     pathway_rows = (
         db.query(Applicant.id)
@@ -382,6 +434,10 @@ def get_ranking_preview(db, program_id: int, source: ApplicantPathway) -> dict:
 
     criteria = get_criteria(db, program_id, source)
     included_courses = mark_service.get_included_courses(criteria.weighting_rules) if criteria else None
+
+    # CHANGED: was one query per applicant; now a single bulk fetch, still
+    # respecting this pathway's course-inclusion rule. The threshold sweep
+    # below is unchanged.
     averages_by_applicant = mark_service.calculate_averages_bulk(
         db, applicant_ids, included_courses=included_courses,
     )
@@ -418,7 +474,7 @@ def get_ranking_preview(db, program_id: int, source: ApplicantPathway) -> dict:
 
 def get_qualification_summary(db, program_id: int, source: ApplicantPathway) -> dict | None:
     """
-    How many of THIS pathway's applicants qualify to accept, sit
+    ADDED: how many of THIS pathway's applicants qualify to accept, sit
     borderline, or qualify to reject against the thresholds actually saved
     right now — the counts shown under "Current Criteria" on the Criteria page.
 
@@ -481,3 +537,37 @@ def get_qualification_summary(db, program_id: int, source: ApplicantPathway) -> 
         "reject_count": counts["reject"],
         "not_yet_ranked_count": counts["no_verified_marks"],
     }
+
+
+def recalculate_program(db, program_id: int, triggered_by: int | None = None) -> list:
+    """
+    ADDED: re-applies the thresholds for every pathway of a programme that
+    has criteria. Called after marks change (typed in on the Marks screen,
+    imported, or verified), so an applicant's automated decision follows
+    their marks instead of waiting for the next threshold edit. Human
+    decisions are never touched — recalculate_all_decisions skips them.
+    """
+    updated = []
+    for criteria in get_all_criteria(db, program_id):
+        updated.extend(recalculate_all_decisions(db, program_id, criteria.source, triggered_by))
+    return updated
+
+
+def recalculate_for_applicant(db, applicant_id: int, triggered_by: int | None = None) -> None:
+    """ADDED: recalculate every programme this applicant has applied to."""
+    from app.models import Application
+
+    program_ids = {
+        program_id for (program_id,) in
+        db.query(Application.program_id).filter(Application.applicant_id == applicant_id).distinct()
+    }
+    for program_id in program_ids:
+        recalculate_program(db, program_id, triggered_by)
+
+
+def recalculate_every_program(db, triggered_by: int | None = None) -> None:
+    """ADDED: for mark imports that aren't tied to one programme."""
+    from app.models import Program
+
+    for (program_id,) in db.query(Program.id):
+        recalculate_program(db, program_id, triggered_by)

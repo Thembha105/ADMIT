@@ -33,10 +33,8 @@ def create_applicant(
     rather than letting the unique constraint throw a raw IntegrityError —
     matches the pattern used in criteria_service.create_criteria.
  
-    Note: import_service has its own _get_or_create_applicant() helper that
-    duplicates some of this logic for upsert-during-bulk-import. That's a
-    known overlap, not fixed here — worth revisiting whether import_service
-    should call this function instead once both are stable.
+    (Bulk imports create applicants in import_service._import_asr_rows,
+    which does the same duplicate check in bulk.)
     """
     if db.query(Applicant).filter_by(student_number=student_number).first() is not None:
         raise ValueError(f"Applicant with student_number {student_number} already exists.")
@@ -56,6 +54,12 @@ def create_applicant(
  
  
 def get_applicant(db, applicant_id: int) -> Applicant | None:
+    # FIXED: was `db.get(Application, application_id)` — wrong model
+    # (Application instead of Applicant) and a variable that doesn't exist
+    # in this function's scope at all (application_id vs the real parameter
+    # applicant_id). This slipped in during the SQLAlchemy 2.0 db.get()
+    # cleanup — almost certainly a copy/paste mix-up between this function
+    # and application_service.py's very similarly named get_application().
     return db.get(Applicant, applicant_id)
 
 def search_applicants(
@@ -119,11 +123,12 @@ def update_applicant(db, applicant_id: int, updates: dict, updated_by: int) -> A
 
 def list_applicants_for_program(db, program_id: int) -> list[dict]:
     """
+    ADDED: composite list view backing the Applicants page.
+
     The page needs data spanning four tables — Applicant (identity, pathway),
     Application (lifecycle status), AdmissionDecision (latest decision), and
     Mark (computed average). The existing search_applicants() returns only
-    Applicant rows, which is why the frontend previously had no real data
-    source for its status/decision/average columns and used mock data instead.
+    Applicant rows, so this assembles the rest.
 
     Deliberately built with bulk queries (5 total, regardless of applicant
     count) rather than per-applicant lookups — see MANUAL_TESTING_LOG.md
@@ -131,11 +136,11 @@ def list_applicants_for_program(db, program_id: int) -> list[dict]:
     against a remote database, and the same mistake here would make this page
     unusable at 300+ applicants.
 
-    `average` is None for any applicant whose marks aren't VERIFIED yet —
-    mark_service.calculate_average deliberately ignores unverified marks, and
-    every imported mark starts as PENDING_VERIFICATION. The frontend shows
-    these as "—" rather than 0, since "no verified marks" and "scored zero"
-    are genuinely different things.
+    `average` follows mark_service.average_of_marks — UCT (CSC05) applicants
+    need at least 3 verified marks on the four CS courses (top-3 average),
+    CSC06 applicants a plain average — and counts only the courses the
+    pathway's criteria include. None means "can't be ranked yet"; the
+    frontend shows it as "—", not 0.
     """
     from app.models import Application, AdmissionDecision, Mark, MarkStatus
     from app.services import application_service
@@ -166,6 +171,13 @@ def list_applicants_for_program(db, program_id: int) -> list[dict]:
         # First one seen per application wins — the query is already sorted newest-first.
         latest_decision_by_application.setdefault(decision.application_id, decision)
 
+    # ADDED: each pathway's course list from its criteria (one small query)
+    from app.services import criteria_service, mark_service
+    included_by_source = {
+        c.source: mark_service.get_included_courses(c.weighting_rules)
+        for c in criteria_service.get_all_criteria(db, program_id)
+    }
+
     # Query 4 — all VERIFIED marks for these applicants, averaged in memory.
     verified_marks = (
         db.query(Mark)
@@ -182,11 +194,18 @@ def list_applicants_for_program(db, program_id: int) -> list[dict]:
         decision = latest_decision_by_application.get(application.id) if application else None
 
         applicant_marks = marks_by_applicant.get(applicant.id, [])
+        # ADDED: count only the courses this pathway's criteria include, the
+        # same as the ranking does — otherwise, once a course list is set,
+        # this page and the backend could disagree about who is borderline.
+        included = included_by_source.get(applicant.source)
+        counted_marks = (
+            [m for m in applicant_marks if mark_service._mark_matches_included_courses(m, included)]
+            if included is not None else applicant_marks
+        )
         # CHANGED: uses mark_service's shared rule (top-3 average for CSC05,
         # plain average for CSC06) so this page and the ranking engine never
         # disagree about an applicant's average.
-        from app.services import mark_service
-        average = mark_service.average_of_marks(applicant_marks, applicant.source)
+        average = mark_service.average_of_marks(counted_marks, applicant.source)
 
         rows.append({
             "id": applicant.id,

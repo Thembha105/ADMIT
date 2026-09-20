@@ -33,11 +33,19 @@ def get_program_stats(db, program_id: int) -> dict:
     """
     Aggregate counts for one programme's admissions cycle.
 
-    Decision counts reflect the LATEST decision per application only. An
-    application can accumulate several decisions over time (see
-    AdmissionDecision's docstring in models.py — decisions get revisited as
-    marks arrive or criteria change), so counting decision rows directly
-    would count the same applicant multiple times and inflate every total.
+    Keys:
+      total, internal (CSC05), external (CSC06)
+      applied, ready_to_register   — the lifecycle Status column
+      reviewed                     — at least one committee vote, but no
+                                     decision from the convener yet
+      under_review, conditional_offers, firm_offers, rejected
+                                   — the Decision column, grouped by how the
+                                     ASR wording starts
+      no_decision_yet              — no decision recorded at all
+
+    Each application has one decision row (updated in place); the query
+    still takes the newest per application, so old data with several rows
+    is counted once.
     """
     # Query 1 — applications grouped by lifecycle status.
     status_rows = (
@@ -101,6 +109,9 @@ def get_program_stats(db, program_id: int) -> dict:
         if latest_type_by_application.get(application_id) != "convener_decision"
     )
 
+    # CHANGED: decision_status is ASR wording, which can carry detail after
+    # the decision ("Conditional Offer: Change application from CSC05 to
+    # CSC06"), so each decision is counted by how its wording starts.
     decision_counts = {"under_review": 0, "conditional_offers": 0, "firm_offers": 0, "rejected": 0}
     for decision_status in latest_by_application.values():
         text = (decision_status or "").strip().lower()
@@ -121,7 +132,8 @@ def get_program_stats(db, program_id: int) -> dict:
         # CHANGED: applications with at least one committee vote and no final
         # decision from the convener yet (see Query 4).
         "reviewed": reviewed,
-        "decision_pending": status_counts.get(ApplicationStatus.DECISION_PENDING, 0),
+        # CHANGED: replaces "decision_pending", which nothing sets any more
+        "ready_to_register": status_counts.get(ApplicationStatus.READY_TO_REGISTER, 0),
         "under_review": decision_counts["under_review"],
         "conditional_offers": decision_counts["conditional_offers"],
         "firm_offers": decision_counts["firm_offers"],

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import type { Role } from "../types";
+import { canImportASR, canViewDecisions } from "../types";
 import "../index.css";
 import { logout } from "../api/client";
 
@@ -52,14 +53,14 @@ function Sidebar({ role, active }: SidebarProps) {
             </NavLink>
 
             {/* ASR Import - admin only */}
-            {role === "admin" && (
+            {canImportASR(role) && (
                 <NavLink to="/asr-import" className={linkClass("asr-import")}>
                     ASR Import
                 </NavLink>
             )}
 
             {/* Decisions - admin, convener, committee_member */}
-            {(role === "admin" || role === "convener" || role === "committee_member") && (
+            {canViewDecisions(role) && (
                 <NavLink to="/decisions" className={linkClass("decisions")}>
                     Decisions
                 </NavLink>

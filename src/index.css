@@ -1249,3 +1249,137 @@ body {
     color: #64748b;
     margin-top: 6px;
 }
+
+
+/* ── ADDED: rules for class names the pages use but that had no style ── */
+
+/* Search box + Filters + Sort buttons in one row (Applicants, Decisions, Marks) */
+.search-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 15px;
+    position: relative;
+}
+
+/* Error panel used on every page — errors rendered as plain text before */
+.error-message {
+    background-color: #f8d7da;
+    color: #842029;
+    padding: 12px 16px;
+    border-radius: 6px;
+    border: 1px solid #f5c2c7;
+    margin-bottom: 20px;
+    font-weight: 500;
+}
+
+/* Small grey line above a page title ("Honours Admissions") */
+.page-subheader {
+    margin: 0 0 4px 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: #64748b;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+}
+
+.permission-info {
+    color: #64748b;
+    font-size: 14px;
+    font-style: italic;
+    margin: 0;
+}
+
+/* Table cells wrap these in <p>, whose default margins made rows tall */
+.applicant-id,
+.applicant-full-name {
+    margin: 0;
+}
+
+.applicant-name {
+    display: flex;
+    flex-direction: column;
+}
+
+/* Decision pills on the Decisions page */
+.decision-badge {
+    display: inline-block;
+    padding: 5px 12px;
+    border-radius: 20px;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.decision-badge.accept { background: #d1e7dd; color: #0f5132; }
+.decision-badge.conditional { background: #fff3cd; color: #664d03; }
+.decision-badge.deny { background: #f8d7da; color: #842029; }
+
+/* Logout confirmation buttons */
+.btn-cancel,
+.btn-confirm {
+    padding: 9px 16px;
+    border: none;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+}
+
+.btn-cancel { background-color: #e6e8eb; color: #333; }
+.btn-cancel:hover { background-color: #d8dbdf; }
+.btn-confirm { background-color: #c0392b; color: white; }
+.btn-confirm:hover { background-color: #a93226; }
+
+/* Login failure message */
+.login-error {
+    margin: 12px 0 0 0;
+    padding: 10px 12px;
+    border-radius: 6px;
+    background-color: #f8d7da;
+    color: #842029;
+    border: 1px solid #f5c2c7;
+    font-size: 13px;
+}
+
+/* Criteria page: the current values and the edit form in each card */
+.criteria-section-current,
+.criteria-section-edit {
+    margin-bottom: 10px;
+}
+
+/* ASR Import results: one card per count */
+.result-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 20px;
+}
+
+.result-item {
+    background: #f5f7fa;
+    border-radius: 10px;
+    padding: 16px;
+}
+
+.result-value {
+    margin: 8px 0 0;
+    font-size: 28px;
+    font-weight: 700;
+}
+
+/* ApplicantDetails: the committee vote result line */
+.committee-results {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    margin: -10px 0 20px 0;
+    padding: 14px 18px;
+    background: white;
+    border-radius: 12px;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
+}
+
+.result-accept { color: #0f5132; }
+.result-reject { color: #842029; }

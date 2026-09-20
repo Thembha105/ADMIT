@@ -6,10 +6,8 @@ schemas/decision.py
  
 Pydantic schemas for AdmissionDecision — used by the Decisions page.
  
-Note: an Application can have multiple decisions over time (see AdmissionDecision's
-docstring in models.py — e.g. a decision gets revisited when new marks arrive or
-criteria change). So "create" here always means "record a new decision," never
-"update an existing one" — there's no DecisionUpdate, decisions aren't edited in place.
+Each application has one decision, recorded (or replaced) with DecisionCreate
+— POST /api/decisions/ — so there is no separate DecisionUpdate schema.
 """
  
 from datetime import datetime
@@ -25,6 +23,9 @@ class DecisionBase(BaseModel):
     """
     application_id: int  # FK to Application — which application this decision is for
  
+    # CHANGED: the decision in ASR's own words, e.g. "Firm Offer" or
+    # "Conditional Offer: Change application from CSC05 to CSC06" — stored as
+    # sent and exported unchanged.
     decision_status: str
  
     # Optional context fields — not every decision needs all of these filled in

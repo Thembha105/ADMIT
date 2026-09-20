@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.dependencies import get_current_user, require_permission
 from app.models import UserRole
-from app.services import import_service, audit_service
+from app.services import import_service, audit_service, criteria_service
 from app.schemas.import_Batch import ImportBatchResponse
 
 # ADDED: module-level logger. Unexpected exceptions are now logged here with
@@ -35,6 +35,11 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/imports", tags=["imports"])
 
+
+# ════════════════════════════════════════════════════════════════════════════
+# ADDED: accepts CSV as well as real .xlsx/.xls — module level, not nested
+# in either endpoint below, since BOTH import_batch and preview_import call it.
+# ════════════════════════════════════════════════════════════════════════════
 
 def _load_as_workbook(filename: str, file_bytes: bytes):
     """
@@ -89,7 +94,10 @@ def _load_as_workbook(filename: str, file_bytes: bytes):
         ws.append(row)
     return wb
 
+
+# ════════════════════════════════════════════════════════════════════════════
 # READ - List past imports (import history)
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.get("/history/{program_id}", response_model=list[ImportBatchResponse])
 def list_import_history(
@@ -124,7 +132,9 @@ def list_import_history(
         )
 
 
+# ════════════════════════════════════════════════════════════════════════════
 # CREATE - Upload and process import files
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.post("/batch/{program_id}", response_model=ImportBatchResponse, status_code=status.HTTP_201_CREATED)
 def import_batch(
@@ -185,6 +195,10 @@ def import_batch(
             imported_by=current_user.id,
         )
 
+        # ADDED: new or changed marks (and new applicants) are classified
+        # against the current thresholds straight away.
+        criteria_service.recalculate_program(db, program_id, current_user.id)
+
         # Persist the run as an ImportBatch row (for history/audit) — separate
         # step from import_snapshot itself, matching decision_service's
         # record-then-mark-exported pattern.
@@ -215,6 +229,16 @@ def import_batch(
 
     except Exception:
         db.rollback()
+        # CHANGED: previously returned f"Import failed: {str(e)}" — the raw
+        # Python exception text. That leaked internal implementation detail
+        # straight to the browser: during development a NameError surfaced to
+        # the user as "Import failed: name '_resolve_applicant' is not
+        # defined", which is meaningless to an admin and exposes internal
+        # structure to anyone else.
+        #
+        # The real exception (with full traceback, via logger.exception) is
+        # recorded server-side, so developers lose no diagnostic detail —
+        # while the user gets a message they can actually act on.
         logger.exception("Import failed for program_id=%s", program_id)
         raise HTTPException(
             status_code=500,
@@ -223,7 +247,9 @@ def import_batch(
         )
 
 
+# ════════════════════════════════════════════════════════════════════════════
 # READ - Get details of a specific import batch
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.get("/batch/{batch_id}", response_model=ImportBatchResponse)
 def get_import_batch(
@@ -243,7 +269,9 @@ def get_import_batch(
     return batch
 
 
+# ════════════════════════════════════════════════════════════════════════════
 # READ - Preview import (detect sheets without committing)
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.post("/preview/{program_id}")
 def preview_import(
@@ -286,6 +314,7 @@ def preview_import(
         raise HTTPException(status_code=400, detail=f"Parse error: {str(e)}")
 
     except Exception:
+        # CHANGED: same fix as import_batch — no raw exception text to the client.
         logger.exception("Preview failed for program_id=%s", program_id)
         raise HTTPException(
             status_code=500,

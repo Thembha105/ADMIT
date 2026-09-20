@@ -23,9 +23,8 @@ Per the finalised committee-review spec:
 A convener can also decide directly, at any time — including before committee
 voting starts. That decision is authoritative: it closes voting immediately
 (see cast_vote), and if a completed committee vote already produced a
-decision, a later convener decision supersedes it (decisions are append-only,
-so the newest one is simply what get_latest_decision returns — nothing needs
-to be edited or deleted).
+decision, a later convener decision replaces it (each application has one
+decision row, updated in place; the change is audit-logged).
 
 This service owns points 4-7. Points 1-3 are read paths that
 applicant_service/mark_service/criteria_service/ranking_service already
@@ -129,7 +128,7 @@ def check_and_record_outcome(db, application_id: int, recorded_by: int | None = 
 
     Called by the router immediately after cast_vote() succeeds — so the
     LAST vote to complete the quorum is also the one that triggers this.
-    Returns the new AdmissionDecision if the outcome was just decided, or
+    Returns the AdmissionDecision if the outcome was just decided, or
     None if still waiting on more votes.
 
     Majority rule: simple majority of votes cast (accept > reject → accept;
@@ -139,8 +138,16 @@ def check_and_record_outcome(db, application_id: int, recorded_by: int | None = 
     """
     from app.services import decision_service
 
-    votes = get_votes_for_application(db, application_id)
-    required = _active_committee_member_count(db)
+    # CHANGED: only votes from members who are still active count. Before,
+    # a vote from a member deactivated since voting still counted toward
+    # the (smaller) quorum, so the outcome could be decided with a member's
+    # vote missing.
+    active_ids = {
+        user_id for (user_id,) in
+        db.query(User.id).filter_by(role=UserRole.COMMITTEE_MEMBER, is_active=True)
+    }
+    votes = [v for v in get_votes_for_application(db, application_id) if v.voter_id in active_ids]
+    required = len(active_ids)
 
     if len(votes) < required:
         return None  # still waiting on more members

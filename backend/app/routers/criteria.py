@@ -4,6 +4,14 @@ app/routers/criteria.py
 Criteria endpoints: set and view admission thresholds per (programme, pathway).
 Only conveners can set criteria; everyone can view.
 
+CHANGED: criteria are now scoped per pathway, not just per programme. CSC05
+(internal) and CSC06 (external/IT) applicants are held to different admission
+standards — see the criteria-per-pathway migration and the client brief
+("criteria vary by applicant institution and programme"). Every endpoint that
+used to take only program_id now also takes a pathway (source), except the
+plain GET /{program_id}, which returns BOTH rows so the Criteria page can
+render its two sections in one request.
+
 Requires: criteria_service with CRUD + recalculation functions.
 """
 
@@ -18,13 +26,15 @@ from app.models import ApplicantPathway
 from app.services import criteria_service
 from app.schemas.criteria import CriteriaCreate, CriteriaUpdate, CriteriaResponse
 
+# ADDED: matches the pattern already in imports.py — see the except blocks
+# below for why raw exception text no longer reaches the client.
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/criteria", tags=["criteria"])
 
-
+# ════════════════════════════════════════════════════════════════════════════
 # READ - Get both pathways' criteria for a programme
-
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.get("/{program_id}", response_model=list[CriteriaResponse])
 def list_criteria(
@@ -50,9 +60,9 @@ def list_criteria(
     return criteria_service.get_all_criteria(db, program_id)
 
 
-
+# ════════════════════════════════════════════════════════════════════════════
 # READ - Get criteria for one specific pathway
-
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.get("/{program_id}/{source}", response_model=CriteriaResponse)
 def get_criteria(
@@ -77,9 +87,9 @@ def get_criteria(
     return criteria
 
 
-
+# ════════════════════════════════════════════════════════════════════════════
 # CREATE - Initialize criteria for one pathway
-
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.post("/", response_model=CriteriaResponse, status_code=status.HTTP_201_CREATED)
 def create_criteria(
@@ -112,6 +122,13 @@ def create_criteria(
             weighting_rules=data.weighting_rules,
             created_by=current_user.id,
         )
+        # ADDED: the first save of a pathway's thresholds classifies its
+        # applicants straight away — before, only a later edit (PATCH) did,
+        # so no automated decisions existed until thresholds changed twice.
+        db.flush()
+        criteria_service.recalculate_all_decisions(
+            db, data.program_id, data.source, triggered_by=current_user.id,
+        )
         db.commit()
         return criteria
     except ValueError as e:
@@ -128,9 +145,9 @@ def create_criteria(
         )
 
 
-
+# ════════════════════════════════════════════════════════════════════════════
 # UPDATE - Modify thresholds for one pathway
-
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.patch("/{program_id}/{source}", response_model=CriteriaResponse)
 def update_criteria(
@@ -142,6 +159,12 @@ def update_criteria(
 ):
     """
     Update admission thresholds for one pathway of a programme (convener-only).
+
+    CHANGED: program_id and source now come from the URL, not the body — a
+    client can no longer accidentally move a criteria row to a different
+    programme or pathway via PATCH. The body (CriteriaUpdate) now has every
+    field OPTIONAL, so changing just threshold_accept no longer requires
+    resending threshold_reject and weighting_rules too.
 
     Body (all fields optional):
     { "threshold_accept": 85.0 }
@@ -160,6 +183,10 @@ def update_criteria(
             weighting_rules=data.weighting_rules,
             updated_by=current_user.id,
         )
+
+        # CHANGED: scoped to this pathway only — see recalculate_all_decisions's
+        # own docstring for why changing CSC06 thresholds must not touch
+        # CSC05 applicants.
         criteria_service.recalculate_all_decisions(db, program_id, source, current_user.id)
 
         db.commit()
@@ -178,8 +205,9 @@ def update_criteria(
         )
 
 
+# ════════════════════════════════════════════════════════════════════════════
 # HELPER - Ranking preview for one pathway
-
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.get("/{program_id}/{source}/ranking-preview")
 def get_ranking_preview(
@@ -210,7 +238,9 @@ def get_ranking_preview(
             detail="Could not build the ranking preview. Please try again.",
         )
 
+# ════════════════════════════════════════════════════════════════════════════
 # HELPER - How many applicants qualify under the thresholds CURRENTLY set
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.get("/{program_id}/{source}/qualification-summary")
 def get_qualification_summary(

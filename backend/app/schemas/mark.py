@@ -4,7 +4,7 @@
 """
 schemas/mark.py
  
-Pydantic schemas for Mark - used by Applicant Details (view/verify marks) and
+Pydantic schemas for Mark — used by Applicant Details (view/verify marks) and
 Import (creating marks in bulk via import_service).
  
 Mark is a consolidated table for both UCT and external sources (see models.py
@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 class MarkBase(BaseModel):
     """
     Shared fields between create and response. Everything here is needed in
-    BOTH directions - created by a client/import AND shown back in a response -
+    BOTH directions — created by a client/import AND shown back in a response —
     which is why none of this is split off into MarkCreate only.
     """
 
@@ -36,13 +36,16 @@ class MarkBase(BaseModel):
 class MarkCreate(MarkBase):
     """
     What gets sent to create a mark (manually, or via import_service).
-    Identical to MarkBase - no extra fields, because `verified` and `status`
-    are deliberately NOT settable by the client. A new mark always starts as
-    pending_verification (set by the service layer), so a client can never
-    create a mark and mark it "verified" in the same request - verification
-    is a separate, explicit action (mark_service.verify_mark()).
+    `verified` and `status` are deliberately NOT settable by the client — the
+    service decides them (typed-in marks are stored as verified, see
+    mark_service.add_mark).
+
+    CHANGED: the mark must be a percentage from 0 to 100, and an equivalency
+    factor must be positive — a typo like 750 is refused with a 422 instead
+    of being stored and averaged.
     """
-    pass
+    mark: float = Field(ge=0, le=100)
+    equivalency_adjustment: float | None = Field(default=None, gt=0)
 
 class MarkResponse(MarkBase):
     """

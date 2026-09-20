@@ -36,6 +36,18 @@ class ProgramCreate(ProgramBase):
     pass
  
  
+class ProgramUpdate(BaseModel):
+    """
+    ADDED: body for PATCH /api/programs/{id}. Every field is optional and only
+    the fields actually sent are changed — so renaming a programme no longer
+    needs its code too, and can't silently switch is_active back to True.
+    """
+    name: str | None = None
+    code: str | None = None
+    convener_id: int | None = None
+    is_active: bool | None = None
+
+
 class ProgramResponse(ProgramBase):
     """What the API sends back when reading a program."""
     id: int  # server-assigned, never sent by the client

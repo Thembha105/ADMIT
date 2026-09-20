@@ -14,7 +14,7 @@ interface ProgramStats {
   external: number;
   applied: number;
   reviewed: number;
-  decision_pending: number;
+  ready_to_register: number;
   under_review: number;
   conditional_offers: number;
   firm_offers: number;
@@ -28,8 +28,20 @@ interface Program {
   code: string;
 }
 
+// One number on the dashboard. Shows "-" while loading, so a count that
+// hasn't arrived yet isn't mistaken for a real zero. (CHANGED: moved out of
+// Dashboard so it isn't re-created on every render.)
+function StatCard({ label, value }: { label: string; value: number | null }) {
+  return (
+    <div className="dashboard-card">
+      <p className="dashboard-label">{label}</p>
+      <p className="dashboard-value">{value !== null ? value : "-"}</p>
+    </div>
+  );
+}
+
 function Dashboard({ role }: DashboardProps) {
-  // Stats start as null and is populated from the actual backend instead of hardcoded
+  // Stats start as null (shown as "-") until GET /api/stats/program/{id} answers
   const [stats, setStats] = useState<ProgramStats | null>(null);
   const [programName, setProgramName] = useState<string>("");
   const [loading, setLoading] = useState(true);
@@ -75,16 +87,6 @@ function Dashboard({ role }: DashboardProps) {
     };
   }, []);
 
-  // Helper function that prevents the display of zero as a representive for empty
-  function StatCard({ label, value }: { label: string; value: number | null }) {
-    return (
-      <div className="dashboard-card">
-        <p className="dashboard-label">{label}</p>
-        <p className="dashboard-value">{value !== null ? value : "-"}</p>
-      </div>
-    );
-  }
-
   return (
     <div className="app">
       <Sidebar role={role} active="dashboard" />
@@ -100,7 +102,7 @@ function Dashboard({ role }: DashboardProps) {
             : "Overview of current admissions"}
         </p>
 
-        {/* Real error surface added. The mock version had no error state so it couldn't fail. */}
+        {/* Shown if the stats can't be loaded */}
         {loadError && <div className="error-message">{loadError}</div>}
 
         <div className="dashboard-grid">
@@ -108,7 +110,7 @@ function Dashboard({ role }: DashboardProps) {
           <StatCard label="Internal (CSC05)" value={stats?.internal ?? null} />
           <StatCard label="External (CSC06)" value={stats?.external ?? null} />
 
-          <StatCard label="Reviewed(Committee only)" value={stats?.reviewed ?? null} />
+          <StatCard label="Reviewed (Committee only)" value={stats?.reviewed ?? null} />
          
           <StatCard label="Under Committee Review" value={stats?.under_review ?? null} />
           <StatCard label="Conditional Offers" value={stats?.conditional_offers ?? null} />

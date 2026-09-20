@@ -127,7 +127,7 @@ def make_mark(db):
     """
     Factory for marks. `status` defaults to VERIFIED because most tests care
     about marks that actually count toward an average — imports create marks
-    as PENDING_VERIFICATION, and those are deliberately excluded from every
+    as PENDING_VERIFICATION in some paths, and those are excluded from every
     calculation, so a test using the default would otherwise silently
     measure nothing.
     """

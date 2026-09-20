@@ -21,8 +21,10 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.dependencies import require_permission
 from app.services import program_service
-from app.schemas.program import ProgramCreate, ProgramResponse
+from app.schemas.program import ProgramCreate, ProgramUpdate, ProgramResponse
 
+# ADDED: matches the pattern already in imports.py — see the except blocks
+# below for why raw exception text no longer reaches the client.
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/programs", tags=["programs"])
@@ -81,23 +83,22 @@ def create_program(
 @router.patch("/{program_id}", response_model=ProgramResponse)
 def update_program(
     program_id: int,
-    data: ProgramCreate,
+    data: ProgramUpdate,
     db: Session = Depends(get_db),
     current_user=Depends(require_permission("manage_programs")),
 ):
     """
-    Partial-in-spirit despite taking the full ProgramCreate shape — matches
-    ProgramCreate's own field set (name/code/convener_id/is_active) since this
-    is also the endpoint that reassigns a program's convener (see
-    program_service.update_program's docstring: convener reassignment happens
-    here, there's no separate endpoint for it).
+    Partial update: only the fields sent are changed (CHANGED — it used to
+    take the full ProgramCreate body, so every call had to resend the code
+    and omitted fields reset is_active to True). This is also where a
+    programme's convener is reassigned (convener_id).
     """
     program = program_service.get_program(db, program_id)
     if not program:
         raise HTTPException(status_code=404, detail="Program not found")
 
     try:
-        updates = data.model_dump()
+        updates = data.model_dump(exclude_unset=True)
         updated = program_service.update_program(db, program_id, updates, updated_by=current_user.id)
         db.commit()
         return updated

@@ -45,12 +45,12 @@ class MarkStatus(str, enum.Enum): #Verification state of an imported mark.
 class ApplicationStatus(str, enum.Enum):#for application life cycle
     APPLIED = "applied"
     REVIEWED = "reviewed"
-    DECISION_PENDING = "decision_pending"  
-    READY_TO_REGISTER = "ready_to_register"  #  the convener has given a Firm Offer
+    DECISION_PENDING = "decision_pending"  # no longer set by the system; kept so existing rows stay valid
+    READY_TO_REGISTER = "ready_to_register"  # ADDED: the convener has given a Firm Offer
 
 
 class DecisionStatus:#final admission status
-    # AdmissionDecision.decision_status is free
+    # CHANGED: no longer an enum. AdmissionDecision.decision_status is free
     # text holding the decision in ASR's own words (e.g. "Conditional Offer:
     # Change application from CSC05 to CSC06"), written by the page where
     # decisions are made. These are only the words the system writes by
@@ -67,8 +67,8 @@ class AuditActionType(str, enum.Enum):# Type of auditlog action
 
 class CommitteeVoteChoice(str, enum.Enum):
     """
-    ADDED: accept/reject only - no abstain. Matches the original mock UI's
-    two-option dropdowns.
+    ADDED: accept/reject only — no abstain, matching the committee's process
+    (each member votes accept or reject on a borderline applicant).
     """
     ACCEPT = "accept"
     REJECT = "reject"
@@ -108,7 +108,7 @@ class Program(Base):
     Degree programme for admission.
     
     For now, only CS Honours is active. Future programmes can be added without schema changes.
-    Each program has exactly one convener (M:1 - a convener can manage multiple programs,
+    Each program has exactly one convener (M:1 — a convener can manage multiple programs,
     but a program cannot have more than one convener).
     """
     __tablename__ = "programs"
@@ -139,10 +139,10 @@ class Criteria(Base):
     id = Column(Integer, primary_key=True, index=True)
     program_id = Column(Integer, ForeignKey("programs.id"), nullable=False)
 
-    # which applicant pathway these thresholds apply to.
+    # ADDED: which applicant pathway these thresholds apply to.
     # CSC05 (internal, UCT undergrads) and CSC06 (external/IT applicants)
     # are two routes into the same programme, and the client brief states
-    # criteria "vary by applicant institution and programme" - so a single
+    # criteria "vary by applicant institution and programme" — so a single
     # threshold pair per programme could not represent the real rules.
     # Previously there was one Criteria row per programme, which is why
     # Criteria.tsx's two-section CSC05/CSC06 layout had nowhere to save to.
@@ -164,7 +164,8 @@ class Criteria(Base):
     program = relationship("Program", back_populates="criteria")
     set_by_user = relationship("User", back_populates="criteria_set")
  
-    # One row per (programme, pathway), so CS Honours can
+    # CHANGED: was UniqueConstraint("program_id") — one criteria row per
+    # programme. Now one row per (programme, pathway), so CS Honours can
     # hold separate CSC05 and CSC06 thresholds simultaneously.
     __table_args__ = (
         UniqueConstraint("program_id", "source", name="uq_criteria_per_program_source"),
@@ -193,7 +194,7 @@ class Applicant(Base):
     # Institution (for external/CSC06 applicants)
     institution = Column(String, nullable=True)
  
-    # External (CSC06) screening fields - populated only when source == CSC06.
+    # External (CSC06) screening fields — populated only when source == CSC06.
     # Mirrors the manual screening committee members currently do by hand
     # (ITApplicationProcessing sheet: HasMinViableMarks, CorrectPrevDegree, DegreeCompleted).
     has_min_viable_marks = Column(Boolean, nullable=True)  # Enough transcript info to assess at all?
@@ -230,10 +231,10 @@ class Mark(Base):
     - Simpler queries like "get all marks for applicant X"
     
     Field logic:
-    - source: "uct" or "external" - which table this originally came from
+    - source: "uct" or "external" — which table this originally came from
     - course_id: only populated for UCT (e.g., "CSC2001F")
     - course_name: only populated for external (e.g., "Calculus II")
-    - verified/status: verification flags (backlog item 4 - validate records)
+    - verified/status: verification flags (backlog item 4 — validate records)
     - equivalency_adjustment: only for external marks
     """
     __tablename__ = "marks"
@@ -273,9 +274,11 @@ class Application(Base):
     """
     Links an Applicant to a Program.
     
-    Tracks high-level application lifecycle (applied -> reviewed -> decision_pending).
-    The actual admission decision (accepted/rejected) is in AdmissionDecision.
-    This split allows one Application to have multiple decisions over time as new marks arrive.
+    Tracks the lifecycle Status (applied -> reviewed -> ready_to_register),
+    kept in step automatically by application_service.sync_status(). The
+    decision itself (in ASR's words) is in AdmissionDecision, and the
+    faculty's own record of the application (from the latest ASR) is in the
+    asr_program_* columns.
     """
     __tablename__ = "applications"
  
@@ -289,15 +292,15 @@ class Application(Base):
         default=ApplicationStatus.APPLIED,
         nullable=False
     )
-    # the faculty's own record of this application, copied from the
+    # ADDED: the faculty's own record of this application, copied from the
     # latest ASR import (Program Action / Program Status columns). Compared
-    # against this system's decision to flag inconsistencies - see
+    # against this system's decision to flag inconsistencies — see
     # application_service.asr_mismatch().
     asr_program_action = Column(String, nullable=True)  # e.g. "DDEF", "ADMT", "COND", "DEIN", "DENY", "WADM"
     asr_program_status = Column(String, nullable=True)  # e.g. "APPLICANT", "ADMITTED", "CANCELLED"
     asr_program_reason = Column(String, nullable=True)  # e.g. "HOD", "COMP", "ENRQ", "NDPC"
     asr_updated_at = Column(DateTime, nullable=True)    # when the ASR last changed either field
-    is_late = Column(Boolean, default=False, nullable=False)  # Submitted after the deadline. Not a raw ASR field - Extracted's "Late" is computed (Application Date vs. cutoff), so this must be derived by import_service/application_service logic, not copied straight from a column.
+    is_late = Column(Boolean, default=False, nullable=False)  # Submitted after the deadline. Not a raw ASR field — Extracted's "Late" is computed (Application Date vs. cutoff), so this must be derived by import_service/application_service logic, not copied straight from a column.
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
  
@@ -309,14 +312,15 @@ class Application(Base):
  
 class AdmissionDecision(Base):
     """
-    Final admission decision and reasoning.
-    
-    Separate from Application because one application can have multiple decisions:
-    - Aug 1: Decision 1 (pending more marks)
-    - Aug 15: Decision 2 (marks arrived, now accept)
-    - Sept 1: Decision 3 (criteria changed, re-evaluate)
-    
-    Records the decision, conditions, and when it was exported to ASR.
+    The admission decision for an application — ONE row per application
+    (unique constraint below), updated in place as marks, criteria, votes or
+    the convener change it. Every change is audit-logged.
+
+    decision_status holds the decision in ASR's own words ("Firm Offer",
+    "Conditional Offer", "Deny: Not competitive", "Under Review", ...).
+    decision_type says who made it: "automated" (criteria thresholds),
+    "committee_vote" or "convener_decision". exported_at is when it was last
+    sent to the faculty in a Decisions export (cleared when it changes).
     """
     __tablename__ = "admission_decisions"
  
@@ -336,7 +340,7 @@ class AdmissionDecision(Base):
     # Relationships
     application = relationship("Application", back_populates="decisions")
 
-    # An application keeps exactly ONE decision row, updated in
+    # CHANGED: an application keeps exactly ONE decision row, updated in
     # place. It used to accumulate a new row per re-evaluation, so a few
     # threshold edits left a single student with a dozen rows. This
     # constraint is the backstop that stops that coming back.
@@ -347,7 +351,7 @@ class AdmissionDecision(Base):
 
 class CommitteeVote(Base):
     """
-    one committee member's vote on one application.
+    ADDED: one committee member's vote on one application.
 
     Exists to resolve a real gap: the frontend always modelled three
     structured per-member votes; the backend only ever stored a free-text
@@ -355,11 +359,11 @@ class CommitteeVote(Base):
     column, decision_reason, has since been removed).
 
     Locking rule (per the finalised spec): once a member submits a vote, it
-    is PERMANENT - they cannot vote again on this application, and the
+    is PERMANENT — they cannot vote again on this application, and the
     service layer enforces this (see committee_vote_service.cast_vote),
     not just the UI. The unique constraint below still exists, but it
     guards against a genuine double-insert race, not "vote again to
-    change your mind" - that path is explicitly rejected.
+    change your mind" — that path is explicitly rejected.
     """
     __tablename__ = "committee_votes"
 
@@ -447,7 +451,7 @@ class ImportBatch(Base):
      Without this, a completed import only leaves scattered AuditLog rows (one per
      field changed) with no single record of "this import ran, from these files,
      with this outcome." ImportBatch persists the summary import_service.import_snapshot()
-     already computes (see ImportResult), so the Import page can show history -
+     already computes (see ImportResult), so the Import page can show history —
      not just the result of the import that just ran.
      """
      __tablename__ = "import_batches"
@@ -459,7 +463,7 @@ class ImportBatch(Base):
      # What was uploaded
      filenames = Column(JSON, nullable=False)  # e.g. ["ASR_October_2022.xlsx", "UCT_Marks_Dec.xlsx"]
      sheets_detected = Column(JSON, nullable=True)  # e.g. ["ASR_October_2022.xlsx:ASR (asr)", ...]
-     unrecognized_sheets = Column(JSON, nullable=True)  # sheets that couldn't be identified  surfaced, not silently dropped
+     unrecognized_sheets = Column(JSON, nullable=True)  # sheets that couldn't be identified — surfaced, not silently dropped
   
      # Outcome summary (mirrors import_service.ImportResult)
      applicants_created = Column(Integer, default=0, nullable=False)
@@ -468,7 +472,7 @@ class ImportBatch(Base):
      marks_created = Column(Integer, default=0, nullable=False)
      marks_updated = Column(Integer, default=0, nullable=False)
      rows_skipped = Column(Integer, default=0, nullable=False)
-     rows_not_cs_honours = Column(Integer, default=0, nullable=False)  # ASR rows for other programmes, ignored
+     rows_not_cs_honours = Column(Integer, default=0, nullable=False)  # ADDED: ASR rows for other programmes, ignored
      flagged_count = Column(Integer, default=0, nullable=False)  # count of deduplicate() flags raised
   
      imported_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)

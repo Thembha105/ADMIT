@@ -1,5 +1,4 @@
 import React, { useState, useEffect } from "react";
-import { Navigate } from "react-router-dom";
 import "../index.css";
 import Sidebar from "../components/Sidebar";
 import type { Role } from "../types";
@@ -26,6 +25,7 @@ interface ImportResult {
   rows_skipped: number;
   rows_not_cs_honours: number;
   flagged_count: number;
+  unrecognized_sheets: string[] | null; // sheets the importer couldn't identify
   imported_at: string;
 }
 
@@ -33,18 +33,15 @@ interface ASRImportProps {
   role: Role;
 }
 
+// Admin-only: App.tsx's route only lets admins reach this page.
 function ASRImport({ role }: ASRImportProps) {
-  if (role !== "admin") {
-    return <Navigate to="/dashboard" replace />;
-  }
-
-  
   // Fetches the real list from GET /api/programs/ and defaults to the first one. (considers programs being added in future)
   const [programs, setPrograms] = useState<Program[]>([]);
   const [selectedProgramId, setSelectedProgramId] = useState<number | null>(
     null
   );
   const [loadingPrograms, setLoadingPrograms] = useState(true);
+  const [programsError, setProgramsError] = useState<string | null>(null);
 
   useEffect(() => {
     apiFetch<Program[]>("/programs/")
@@ -55,7 +52,11 @@ function ASRImport({ role }: ASRImportProps) {
         }
       })
       .catch((err) => {
-        console.error("Failed to load programs:", err);
+        // CHANGED: shown on the page — it used to be logged only, so a
+        // backend outage looked like "No programme found".
+        setProgramsError(
+          err instanceof ApiError ? err.message : "Could not load programmes. Is the backend running?"
+        );
       })
       .finally(() => setLoadingPrograms(false));
   }, []);
@@ -155,6 +156,8 @@ function ASRImport({ role }: ASRImportProps) {
               fetched from the backend */}
           {loadingPrograms ? (
             <p>Loading programme...</p>
+          ) : programsError ? (
+            <p className="error-message">{programsError}</p>
           ) : programs.length === 0 ? (
             <p className="error-message">
               No programme found. Create a programme before importing.
@@ -174,6 +177,7 @@ function ASRImport({ role }: ASRImportProps) {
             type="file"
             accept=".xlsx,.xls,.csv"
             multiple
+            aria-label="Spreadsheet files to import"
             onChange={handleFileChange}
           />
 
@@ -243,6 +247,15 @@ function ASRImport({ role }: ASRImportProps) {
                 <p className="result-value">{importResult.flagged_count}</p>
               </div>
             </div>
+
+            {/* ADDED: sheets the importer didn't recognise, so nothing is
+                dropped without the admin knowing */}
+            {importResult.unrecognized_sheets && importResult.unrecognized_sheets.length > 0 && (
+              <p className="permission-info">
+                Not imported (sheet not recognised):{" "}
+                {importResult.unrecognized_sheets.join(", ")}
+              </p>
+            )}
           </div>
         )}
       </main>

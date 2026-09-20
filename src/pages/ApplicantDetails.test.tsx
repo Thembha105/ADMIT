@@ -1,349 +1,510 @@
+/**
+ * ApplicantDetails.test.tsx
+ *
+ * Tests for ApplicantDetails.tsx — the committee/convener review screen.
+ * This page carries real decision logic on the frontend (classify(), the
+ * vote-eligibility gate, the committee-results calculation) that mirrors
+ * the backend's own rules, so a silent mismatch here would show a reviewer
+ * an incorrect classification or a vote button that shouldn't be there —
+ * exactly the kind of bug that's easy to miss by eye but easy to pin down
+ * with a test.
+ *
+ * apiFetch is mocked throughout — no real backend is called. Each test
+ * configures exactly the responses it needs via a small path-matching
+ * mock (see mockApi below), matching the exact sequence of calls loadAll()
+ * makes: /programs/, /applicants/list/{id}, /applicants/{id},
+ * /marks/applicant/{id}, /criteria/{program}/{source} (optional),
+ * /committee-votes/application/{id} and /decisions/application/{id}
+ * (both optional, only when the applicant has an application_id).
+ */
+
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
-import Applicants from "../pages/Applicants";
-import { apiFetch, ApiError } from "../api/client";
-import type { Role } from "../types";
+import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import ApplicantDetails from "../pages/ApplicantDetails";
+import { ApiError } from "../api/client";
+
+// ══════════════════════════════════════════════════════════════════
+// Mocks
+// ══════════════════════════════════════════════════════════════════
 
 vi.mock("../api/client", async () => {
-  const actual = await vi.importActual<typeof import("../api/client")>(
-    "../api/client"
-  );
+  const actual = await vi.importActual<any>("../api/client");
   return {
     ...actual,
     apiFetch: vi.fn(),
   };
 });
 
-const navigateMock = vi.fn();
-vi.mock("react-router-dom", async () => {
-  const actual = await vi.importActual<typeof import("react-router-dom")>(
-    "react-router-dom"
-  );
+vi.mock("../types", async () => {
+  const actual = await vi.importActual<any>("../types");
   return {
     ...actual,
-    useNavigate: () => navigateMock,
+    canVote: vi.fn(),
   };
 });
 
-const PROGRAMS = [{ id: 1 }];
+import { apiFetch } from "../api/client";
+import { canVote } from "../types";
 
-// Three applicants covering: a numeric average, a lower numeric average,
-// and no verified marks at all (average: null) — enough to exercise search,
-// every filter, and the null-goes-last sort rule.
-const NDLOVU = {
-  id: 1,
-  student_number: "MLKRAN020",
-  first_name: "Ranjeet",
-  last_name: "Ndlovu",
-  source: "csc05",
-  average: 78,
+/**
+ * Builds a mock apiFetch implementation from a plain object of
+ * path -> response (or a function of the path, for dynamic cases).
+ * Any path not listed rejects with a clear error, so a missing mock
+ * shows up as an obvious test failure rather than a silent undefined.
+ */
+function mockApi(responses: Record<string, any>) {
+  (apiFetch as any).mockImplementation((path: string) => {
+    for (const key of Object.keys(responses)) {
+      if (path === key || path.startsWith(key)) {
+        const value = responses[key];
+        if (value instanceof Error) return Promise.reject(value);
+        return Promise.resolve(typeof value === "function" ? value(path) : value);
+      }
+    }
+    return Promise.reject(new Error(`Unmocked apiFetch call: ${path}`));
+  });
+}
+
+const BASE_PROGRAM = [{ id: 1 }];
+const BASE_LIST_ROW = {
+  id: 5,
+  student_number: "SMTALI001",
+  application_id: 10,
   application_status: "applied",
-  decision_status: null,
+  average: null as number | null,
 };
-
-const GUMEDE = {
-  id: 2,
-  student_number: "GMDAYA001",
-  first_name: "Ayanda",
-  last_name: "Gumede",
-  source: "csc06",
-  average: 65,
-  application_status: "reviewed",
-  decision_status: "Firm Offer",
-};
-
-const SMITH = {
-  id: 3,
-  student_number: "JANSMI201",
-  first_name: "Jane",
+const BASE_APPLICANT = {
+  id: 5,
+  student_number: "SMTALI001",
+  first_name: "Alice",
   last_name: "Smith",
-  source: "csc05",
-  average: null,
-  application_status: "decision_pending",
-  decision_status: "Conditional Offer: Change application from CSC05 to CSC06",
+  email: "alice@example.com",
+  source: "csc05" as const,
+  institution: null,
+  motivation_text: null,
 };
 
-const APPLICANTS = [NDLOVU, GUMEDE, SMITH];
-
-function renderApplicants(role: Role = "admin") {
-  render(
-    <MemoryRouter>
-      <Applicants role={role} />
+function renderPage(role: "admin" | "convener" | "committee" = "admin") {
+  return render(
+    <MemoryRouter initialEntries={["/applicants/SMTALI001"]}>
+      <Routes>
+        <Route path="/applicants/:campusID" element={<ApplicantDetails role={role} />} />
+      </Routes>
     </MemoryRouter>
   );
 }
 
-// Row order helper — returns student numbers in the order they currently
-// appear in the table body, skipping the header row.
-function currentRowOrder(): string[] {
-  const rows = screen.getAllByRole("row").slice(1); // drop <thead> row
-  return rows.map((row) => within(row).getByText(/^[A-Z0-9]+$/).textContent!);
-}
+beforeEach(() => {
+  vi.clearAllMocks();
+  (canVote as any).mockReturnValue(false);
+});
 
-describe("Applicants", () => {
-  beforeEach(() => {
-    vi.mocked(apiFetch).mockReset();
-    navigateMock.mockReset();
-    vi.mocked(apiFetch)
-      .mockResolvedValueOnce(PROGRAMS) // GET /programs/
-      .mockResolvedValueOnce(APPLICANTS); // GET /applicants/list/{id}
+// ══════════════════════════════════════════════════════════════════
+// Loading / error states
+// ══════════════════════════════════════════════════════════════════
+
+describe("loading and error states", () => {
+  it("shows a loading message before data arrives", () => {
+    (apiFetch as any).mockImplementation(() => new Promise(() => {})); // never resolves
+    renderPage();
+    expect(screen.getByText(/loading applicant/i)).toBeInTheDocument();
   });
 
-  it("loads and renders every applicant, sorted by average descending with nulls last", async () => {
-    renderApplicants();
-
-    expect(await screen.findByText("3 of 3 applicants")).toBeInTheDocument();
-    expect(currentRowOrder()).toEqual([
-      "MLKRAN020", // 78
-      "GMDAYA001", // 65
-      "JANSMI201", // null -> last
-    ]);
-  });
-
-  it("displays the academic plan, status, and decision columns correctly", async () => {
-    renderApplicants();
-    await screen.findByText("3 of 3 applicants");
-
-    // academicPlanOf() -> "SH001" + source.toUpperCase()
-    expect(screen.getByText("SH001CSC05")).toBeInTheDocument(); // Ndlovu
-    expect(screen.getByText("SH001CSC06")).toBeInTheDocument(); // Gumede
-
-    // formatStatus() capitalizes and un-underscores application_status...
-    expect(screen.getByText("Applied")).toBeInTheDocument();
-    expect(screen.getByText("Decision pending")).toBeInTheDocument();
-
-    // ...but decision_status is rendered raw, with no formatting at all.
-    expect(screen.getByText("Firm Offer")).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        "Conditional Offer: Change application from CSC05 to CSC06"
-      )
-    ).toBeInTheDocument();
-    // Ndlovu's decision_status is null -> renders as an em dash.
-    expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(1);
-  });
-
-  it("shows the matching applicant when searching by first name", async () => {
-    renderApplicants();
-    await screen.findByText("3 of 3 applicants");
-
-    const user = userEvent.setup();
-    await user.type(
-      screen.getByPlaceholderText(
-        "Search for applicant by name or applicant ID"
-      ),
-      "Ranjeet"
+  it("shows a clear error when no programme exists yet", async () => {
+    mockApi({ "/programs/": [] });
+    renderPage();
+    await waitFor(() =>
+      expect(screen.getByText(/no programme found/i)).toBeInTheDocument()
     );
-
-    expect(screen.getByText("1 of 3 applicants")).toBeInTheDocument();
-    expect(screen.getByText("Ndlovu")).toBeInTheDocument();
-    expect(screen.queryByText("Gumede")).not.toBeInTheDocument();
   });
 
-  it("shows the matching applicant when searching by student number", async () => {
-    renderApplicants();
-    await screen.findByText("3 of 3 applicants");
-
-    const user = userEvent.setup();
-    await user.type(
-      screen.getByPlaceholderText(
-        "Search for applicant by name or applicant ID"
-      ),
-      "GMDAYA001"
+  it("shows a clear error when the campus ID matches no applicant", async () => {
+    mockApi({
+      "/programs/": BASE_PROGRAM,
+      "/applicants/list/1": [], // no rows at all
+    });
+    renderPage();
+    await waitFor(() =>
+      expect(screen.getByText(/no applicant found with campus id/i)).toBeInTheDocument()
     );
-
-    expect(screen.getByText("1 of 3 applicants")).toBeInTheDocument();
-    expect(screen.getByText("Gumede")).toBeInTheDocument();
   });
 
-  it("shows a no-results message when nothing matches the search", async () => {
-    renderApplicants();
-    await screen.findByText("3 of 3 applicants");
-
-    const user = userEvent.setup();
-    await user.type(
-      screen.getByPlaceholderText(
-        "Search for applicant by name or applicant ID"
-      ),
-      "Nonexistent Name"
+  it("shows a backend-down message when the network call itself fails", async () => {
+    (apiFetch as any).mockImplementation(() => Promise.reject(new Error("network down")));
+    renderPage();
+    await waitFor(() =>
+      expect(screen.getByText(/could not load applicant/i)).toBeInTheDocument()
     );
-
-    expect(
-      await screen.findByText("No applicants match your search or filters.")
-    ).toBeInTheDocument();
   });
 
-  it("filters by application status", async () => {
-    renderApplicants();
-    await screen.findByText("3 of 3 applicants");
-
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Reviewed" }));
-
-    expect(screen.getByText("1 of 3 applicants")).toBeInTheDocument();
-    expect(screen.getByText("Gumede")).toBeInTheDocument();
-    expect(screen.queryByText("Ndlovu")).not.toBeInTheDocument();
-    expect(screen.queryByText("Smith")).not.toBeInTheDocument();
-  });
-
-  it("filters by academic plan", async () => {
-    renderApplicants();
-    await screen.findByText("3 of 3 applicants");
-
-    const user = userEvent.setup();
-    await user.selectOptions(
-      screen.getByDisplayValue("All academic plans"),
-      "SH001CSC06"
+  it("surfaces the real ApiError message when the backend returns one", async () => {
+    (apiFetch as any).mockImplementation(() =>
+      Promise.reject(new ApiError("Applicant not found", 404))
     );
+    renderPage();
+    await waitFor(() => expect(screen.getByText("Applicant not found")).toBeInTheDocument());
+  });
+});
 
-    expect(screen.getByText("1 of 3 applicants")).toBeInTheDocument();
-    expect(screen.getByText("Gumede")).toBeInTheDocument();
-    expect(screen.queryByText("Ndlovu")).not.toBeInTheDocument();
-    expect(screen.queryByText("Smith")).not.toBeInTheDocument();
+// ══════════════════════════════════════════════════════════════════
+// Successful load — basic rendering
+// ══════════════════════════════════════════════════════════════════
+
+describe("successful load", () => {
+  function mockHappyPath(overrides: Partial<typeof BASE_LIST_ROW> = {}, applicantOverrides: Partial<typeof BASE_APPLICANT> = {}) {
+    mockApi({
+      "/programs/": BASE_PROGRAM,
+      "/applicants/list/1": [{ ...BASE_LIST_ROW, ...overrides }],
+      "/applicants/5": { ...BASE_APPLICANT, ...applicantOverrides },
+      "/marks/applicant/5": [],
+      "/criteria/1/csc05": new Error("no criteria yet"),
+      "/committee-votes/application/10": { votes: [], current_user_has_voted: false },
+      "/decisions/application/10": new Error("no decision yet"),
+    });
+  }
+
+  it("renders the applicant's name and campus ID", async () => {
+    mockHappyPath();
+    renderPage();
+    await waitFor(() => expect(screen.getByText("Alice Smith")).toBeInTheDocument());
+    expect(screen.getAllByText(/SMTALI001/).length).toBeGreaterThan(0);
   });
 
-  it("filters by decision using a startsWith match against the raw decision text", async () => {
-    renderApplicants();
-    await screen.findByText("3 of 3 applicants");
+  it("shows the institution field for a csc06 applicant but not for csc05", async () => {
+    mockHappyPath({}, { source: "csc06", institution: "University of Ghana" });
+    renderPage();
+    await waitFor(() => expect(screen.getByText("University of Ghana")).toBeInTheDocument());
+  });
 
-    const user = userEvent.setup();
-    await user.selectOptions(
-      screen.getByDisplayValue("All decisions"),
-      "Conditional Offer"
+  it("does not show an institution row for a csc05 applicant", async () => {
+    mockHappyPath(); // source defaults to csc05
+    renderPage();
+    await waitFor(() => expect(screen.getByText("Alice Smith")).toBeInTheDocument());
+    expect(screen.queryByText("Institution:")).not.toBeInTheDocument();
+  });
+
+  it('shows "No verified marks yet" when the applicant has no average', async () => {
+    mockHappyPath({ average: null });
+    renderPage();
+    await waitFor(() => expect(screen.getAllByText(/no verified marks yet/i).length).toBeGreaterThan(0));
+  });
+
+  it("shows the average as a percentage when one exists", async () => {
+    mockHappyPath({ average: 72.5 });
+    renderPage();
+    await waitFor(() => expect(screen.getAllByText("72.5%").length).toBeGreaterThan(0));
+  });
+
+  it('flags an unverified mark as "(not verified, not counted)"', async () => {
+    mockApi({
+      "/programs/": BASE_PROGRAM,
+      "/applicants/list/1": [BASE_LIST_ROW],
+      "/applicants/5": BASE_APPLICANT,
+      "/marks/applicant/5": [
+        { id: 1, course_id: "CSC2001F", course_name: null, mark: 65, status: "pending_verification" },
+        { id: 2, course_id: "CSC2002S", course_name: null, mark: 70, status: "verified" },
+      ],
+      "/criteria/1/csc05": new Error("none"),
+      "/committee-votes/application/10": { votes: [], current_user_has_voted: false },
+      "/decisions/application/10": new Error("none"),
+    });
+    renderPage();
+    await waitFor(() =>
+      expect(screen.getByText(/CSC2001F.*not verified, not counted/)).toBeInTheDocument()
     );
-
-    // Smith's decision_status is "Conditional Offer: Change application
-    // from CSC05 to CSC06" — the filter must match on the PREFIX, not an
-    // exact match, per the component's own comment.
-    expect(screen.getByText("1 of 3 applicants")).toBeInTheDocument();
-    expect(screen.getByText("Smith")).toBeInTheDocument();
-    expect(screen.queryByText("Ndlovu")).not.toBeInTheDocument();
-    expect(screen.queryByText("Gumede")).not.toBeInTheDocument();
+    // The verified mark's label must NOT carry the same suffix.
+    expect(screen.getByText("CSC2002S")).toBeInTheDocument();
   });
+});
 
-  it("clears every active filter and search term at once", async () => {
-    renderApplicants();
-    await screen.findByText("3 of 3 applicants");
+// ══════════════════════════════════════════════════════════════════
+// classify() — mirrors ranking_service.classify_applicant exactly,
+// so these pin the same boundary rules the backend tests already cover
+// (test_ranking_service.py), just on the frontend copy of the logic.
+// ══════════════════════════════════════════════════════════════════
 
-    const user = userEvent.setup();
-    await user.type(
-      screen.getByPlaceholderText(
-        "Search for applicant by name or applicant ID"
-      ),
-      "Ranjeet"
+describe("classification banner", () => {
+  function mockWithAverageAndCriteria(average: number | null, criteria: any) {
+    mockApi({
+      "/programs/": BASE_PROGRAM,
+      "/applicants/list/1": [{ ...BASE_LIST_ROW, average }],
+      "/applicants/5": BASE_APPLICANT,
+      "/marks/applicant/5": [],
+      "/criteria/1/csc05": criteria === null ? new Error("none") : criteria,
+      "/committee-votes/application/10": { votes: [], current_user_has_voted: false },
+      "/decisions/application/10": new Error("none"),
+    });
+  }
+
+  it('shows "no admission criteria set" when no criteria exists for the pathway', async () => {
+    mockWithAverageAndCriteria(80, null);
+    renderPage();
+    await waitFor(() =>
+      expect(screen.getByText(/no admission criteria set yet/i)).toBeInTheDocument()
     );
-    await user.click(screen.getByRole("button", { name: "Applied" }));
-    await user.selectOptions(
-      screen.getByDisplayValue("All academic plans"),
-      "SH001CSC05"
+  });
+
+  it('shows "cannot be classified" when there is no verified average', async () => {
+    mockWithAverageAndCriteria(null, { threshold_accept: 70, threshold_reject: 55 });
+    renderPage();
+    await waitFor(() =>
+      expect(screen.getByText(/no verified marks yet, so cannot be classified/i)).toBeInTheDocument()
     );
+  });
 
-    expect(screen.getByText("1 of 3 applicants")).toBeInTheDocument();
+  it("classifies an average at or above the accept threshold as accepted, automatically", async () => {
+    mockWithAverageAndCriteria(70, { threshold_accept: 70, threshold_reject: 55 });
+    renderPage();
+    await waitFor(() => expect(screen.getByText("accepted")).toBeInTheDocument());
+    expect(screen.getByText(/no committee review required/i)).toBeInTheDocument();
+  });
 
-    await user.click(
-      screen.getByRole("button", { name: "Clear all filters" })
+  it("classifies an average at or below the reject threshold as rejected, automatically", async () => {
+    mockWithAverageAndCriteria(55, { threshold_accept: 70, threshold_reject: 55 });
+    renderPage();
+    await waitFor(() => expect(screen.getByText("rejected")).toBeInTheDocument());
+  });
+
+  it("classifies an average strictly between the thresholds as borderline, needing committee review", async () => {
+    mockWithAverageAndCriteria(60, { threshold_accept: 70, threshold_reject: 55 });
+    renderPage();
+    await waitFor(() =>
+      expect(screen.getByText(/committee review required/i)).toBeInTheDocument()
     );
-
-    expect(screen.getByText("3 of 3 applicants")).toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "Clear all filters" })
-    ).not.toBeInTheDocument();
   });
+});
 
-  it("toggles sort direction, keeping the no-average applicant last either way", async () => {
-    renderApplicants();
-    await screen.findByText("3 of 3 applicants");
+// ══════════════════════════════════════════════════════════════════
+// Committee voting — eligibility gate and results calculation
+// ══════════════════════════════════════════════════════════════════
 
-    // Default is descending: 78, 65, null.
-    expect(currentRowOrder()).toEqual([
-      "MLKRAN020",
-      "GMDAYA001",
-      "JANSMI201",
-    ]);
+describe("committee voting", () => {
+  const BORDERLINE_CRITERIA = { threshold_accept: 70, threshold_reject: 55 };
 
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: /Sort Average/i }));
-
-    // Ascending: 65, 78 — but the null-average applicant STAYS last, it
-    // never moves to the front just because direction flipped.
-    expect(currentRowOrder()).toEqual([
-      "GMDAYA001",
-      "MLKRAN020",
-      "JANSMI201",
-    ]);
-  });
-
-  it("navigates to the applicant's detail page when a row is clicked", async () => {
-    renderApplicants();
-    const row = await screen.findByText("Ndlovu");
-
-    const user = userEvent.setup();
-    await user.click(row.closest("tr")!);
-
-    expect(navigateMock).toHaveBeenCalledWith("/applicants/MLKRAN020");
-  });
-
-  it("shows a message when no programme exists", async () => {
-    vi.mocked(apiFetch).mockReset();
-    vi.mocked(apiFetch).mockResolvedValueOnce([]); // GET /programs/ -> empty
-
-    renderApplicants();
-
-    expect(
-      await screen.findByText(
-        "No programme found. Create a programme before viewing applicants."
-      )
-    ).toBeInTheDocument();
-  });
-
-  it("shows a generic error message when the applicants fetch fails with a non-ApiError", async () => {
-    vi.mocked(apiFetch).mockReset();
-    vi.mocked(apiFetch)
-      .mockResolvedValueOnce(PROGRAMS)
-      .mockRejectedValueOnce(new Error("network down"));
-
-    renderApplicants();
-
-    expect(
-      await screen.findByText(
-        "Could not load applicants. Is the backend running?"
-      )
-    ).toBeInTheDocument();
-  });
-
-  it("shows the ApiError's own message when the applicants fetch fails with an ApiError", async () => {
-    vi.mocked(apiFetch).mockReset();
-    vi.mocked(apiFetch)
-      .mockResolvedValueOnce(PROGRAMS)
-      .mockRejectedValueOnce(new ApiError(500, "Internal server error"));
-
-    renderApplicants();
-
-    expect(
-      await screen.findByText("Internal server error")
-    ).toBeInTheDocument();
-  });
-
-  it("shows an em dash for the academic plan when source is null", async () => {
-    vi.mocked(apiFetch).mockReset();
-    vi.mocked(apiFetch).mockResolvedValueOnce(PROGRAMS).mockResolvedValueOnce([
-      {
-        id: 4,
-        student_number: "NOSRC001",
-        first_name: "No",
-        last_name: "Source",
-        source: null,
-        average: 40,
-        application_status: "applied",
-        decision_status: null,
+  function mockVotingScenario(opts: {
+    average?: number;
+    votes?: any[];
+    currentUserHasVoted?: boolean;
+    decision?: any | Error;
+  }) {
+    mockApi({
+      "/programs/": BASE_PROGRAM,
+      "/applicants/list/1": [{ ...BASE_LIST_ROW, average: opts.average ?? 60 }],
+      "/applicants/5": BASE_APPLICANT,
+      "/marks/applicant/5": [],
+      "/criteria/1/csc05": BORDERLINE_CRITERIA,
+      "/committee-votes/application/10": {
+        votes: opts.votes ?? [],
+        current_user_has_voted: opts.currentUserHasVoted ?? false,
       },
-    ]);
+      "/decisions/application/10": opts.decision ?? new Error("none"),
+    });
+  }
 
-    renderApplicants();
-    const row = await screen.findByText("Source");
+  it("shows the vote input for a committee member on a borderline, still-open applicant", async () => {
+    (canVote as any).mockReturnValue(true);
+    mockVotingScenario({});
+    renderPage("committee");
+    await waitFor(() => expect(screen.getByText(/your vote/i)).toBeInTheDocument());
+  });
 
-    expect(within(row.closest("tr")!).getByText("—")).toBeInTheDocument();
+  it("hides the vote input once the current user has already voted", async () => {
+    (canVote as any).mockReturnValue(true);
+    mockVotingScenario({ currentUserHasVoted: true });
+    renderPage("committee");
+    await waitFor(() =>
+      expect(screen.getByText(/you have already voted/i)).toBeInTheDocument()
+    );
+    expect(screen.queryByText(/your vote/i)).not.toBeInTheDocument();
+  });
+
+  it("hides the vote input entirely for a role that cannot vote", async () => {
+    (canVote as any).mockReturnValue(false);
+    mockVotingScenario({});
+    renderPage("admin");
+    await waitFor(() => expect(screen.getByText(/committee review required/i)).toBeInTheDocument());
+    expect(screen.queryByText(/your vote/i)).not.toBeInTheDocument();
+  });
+
+  it("hides the vote input once a final decision has closed voting", async () => {
+    (canVote as any).mockReturnValue(true);
+    mockVotingScenario({
+      decision: { decision_status: "Firm Offer", decision_type: "automated", decision_date: "2026-01-01T00:00:00Z" },
+    });
+    renderPage("committee");
+    await waitFor(() =>
+      expect(screen.getByText(/final decision has already been recorded/i)).toBeInTheDocument()
+    );
+    expect(screen.queryByText(/your vote/i)).not.toBeInTheDocument();
+  });
+
+  it('shows "No votes cast yet" when nobody has voted', async () => {
+    mockVotingScenario({});
+    renderPage();
+    await waitFor(() => expect(screen.getByText(/no votes cast yet/i)).toBeInTheDocument());
+  });
+
+  it("lists each cast vote with the voter's name and choice", async () => {
+    mockVotingScenario({
+      votes: [
+        { voter_id: 1, voter_name: "Carol Convenor", vote: "accept" },
+        { voter_id: 2, voter_name: "Dan Committee", vote: "reject" },
+      ],
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByText(/Carol Convenor/)).toBeInTheDocument());
+    expect(screen.getByText("Accept")).toBeInTheDocument();
+    expect(screen.getByText("Reject")).toBeInTheDocument();
+  });
+
+  it('shows the tally and "PENDING" result before the committee has decided', async () => {
+    mockVotingScenario({
+      votes: [{ voter_id: 1, voter_name: "A", vote: "accept" }],
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByText(/1 \/ 1 → PENDING/)).toBeInTheDocument());
+  });
+
+  it('shows "ACCEPT" once a committee_vote decision is recorded and is not a deny', async () => {
+    mockVotingScenario({
+      votes: [
+        { voter_id: 1, voter_name: "A", vote: "accept" },
+        { voter_id: 2, voter_name: "B", vote: "accept" },
+      ],
+      decision: { decision_status: "Firm Offer", decision_type: "committee_vote", decision_date: "2026-01-01T00:00:00Z" },
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByText(/2 \/ 2 → ACCEPT/)).toBeInTheDocument());
+  });
+
+  it('shows "REJECT" once a committee_vote decision starting with "Deny" is recorded', async () => {
+    mockVotingScenario({
+      votes: [{ voter_id: 1, voter_name: "A", vote: "reject" }],
+      decision: { decision_status: "Deny: Not competitive", decision_type: "committee_vote", decision_date: "2026-01-01T00:00:00Z" },
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByText(/0 \/ 1 → REJECT/)).toBeInTheDocument());
+  });
+
+  it("submits the selected vote to the correct endpoint", async () => {
+    (canVote as any).mockReturnValue(true);
+    mockVotingScenario({});
+    renderPage("committee");
+    await waitFor(() => expect(screen.getByText(/your vote/i)).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: /submit vote/i }));
+
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenCalledWith(
+        "/committee-votes/application/10?vote=accept",
+        expect.objectContaining({ method: "POST" })
+      )
+    );
+  });
+});
+
+// ══════════════════════════════════════════════════════════════════
+// Convener decision card
+// ══════════════════════════════════════════════════════════════════
+
+describe("convener decision", () => {
+  const BORDERLINE_CRITERIA = { threshold_accept: 70, threshold_reject: 55 };
+
+  function mockConvenerScenario() {
+    mockApi({
+      "/programs/": BASE_PROGRAM,
+      "/applicants/list/1": [{ ...BASE_LIST_ROW, average: 60 }],
+      "/applicants/5": BASE_APPLICANT,
+      "/marks/applicant/5": [],
+      "/criteria/1/csc05": BORDERLINE_CRITERIA,
+      "/committee-votes/application/10": { votes: [], current_user_has_voted: false },
+      "/decisions/application/10": new Error("none"),
+      "/decisions/": { id: 1 },
+    });
+  }
+
+  it("only shows the convener decision card for a convener on a borderline applicant", async () => {
+    mockConvenerScenario();
+    renderPage("convener");
+    await waitFor(() => expect(screen.getByText("Convener Decision")).toBeInTheDocument());
+  });
+
+  it("does not show the convener decision card for a non-convener role", async () => {
+    mockConvenerScenario();
+    renderPage("admin");
+    await waitFor(() => expect(screen.getByText(/committee review required/i)).toBeInTheDocument());
+    expect(screen.queryByText("Convener Decision")).not.toBeInTheDocument();
+  });
+
+  it("keeps the submit button disabled until a decision is selected", async () => {
+    mockConvenerScenario();
+    renderPage("convener");
+    await waitFor(() => expect(screen.getByText("Convener Decision")).toBeInTheDocument());
+    expect(screen.getByRole("button", { name: /submit decision/i })).toBeDisabled();
+  });
+
+  it("submits the exact decision text the convener selected, unmodified", async () => {
+    mockConvenerScenario();
+    renderPage("convener");
+    await waitFor(() => expect(screen.getByText("Convener Decision")).toBeInTheDocument());
+
+    fireEvent.change(screen.getByLabelText(/admission decision/i), {
+      target: { value: "Conditional Offer" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /submit decision/i }));
+
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenCalledWith(
+        "/decisions/",
+        expect.objectContaining({
+          method: "POST",
+          body: expect.objectContaining({
+            application_id: 10,
+            decision_status: "Conditional Offer",
+            decision_type: "convener_decision",
+          }),
+        })
+      )
+    );
+  });
+});
+
+// ══════════════════════════════════════════════════════════════════
+// Final decision display
+// ══════════════════════════════════════════════════════════════════
+
+describe("final decision display", () => {
+  it('shows "Pending" when no decision has been recorded yet', async () => {
+    mockApi({
+      "/programs/": BASE_PROGRAM,
+      "/applicants/list/1": [BASE_LIST_ROW],
+      "/applicants/5": BASE_APPLICANT,
+      "/marks/applicant/5": [],
+      "/criteria/1/csc05": new Error("none"),
+      "/committee-votes/application/10": { votes: [], current_user_has_voted: false },
+      "/decisions/application/10": new Error("none"),
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByText("Pending")).toBeInTheDocument());
+  });
+
+  it("shows the recorded decision status and date once one exists", async () => {
+    mockApi({
+      "/programs/": BASE_PROGRAM,
+      "/applicants/list/1": [BASE_LIST_ROW],
+      "/applicants/5": BASE_APPLICANT,
+      "/marks/applicant/5": [],
+      "/criteria/1/csc05": new Error("none"),
+      "/committee-votes/application/10": { votes: [], current_user_has_voted: false },
+      "/decisions/application/10": {
+        decision_status: "Firm Offer",
+        decision_type: "convener_decision",
+        decision_date: "2026-01-01T00:00:00Z",
+      },
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByText("Firm Offer")).toBeInTheDocument());
+    expect(screen.getByText(/Recorded/)).toBeInTheDocument();
   });
 });

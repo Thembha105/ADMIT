@@ -166,7 +166,7 @@ describe("ASRImport", () => {
 
     expect(
       await screen.findByText(
-        "not-a-spreadsheet.pdf — only .xlsx, .xls or .csv files are accepted."
+        "not-a-spreadsheet.pdf - only .xlsx, .xls or .csv files are accepted."
       )
     ).toBeInTheDocument();
     expect(screen.queryByText(/^Selected:/)).not.toBeInTheDocument();
@@ -186,7 +186,7 @@ describe("ASRImport", () => {
 
     expect(
       await screen.findByText(
-        "photo.png — only .xlsx, .xls or .csv files are accepted."
+        "photo.png - only .xlsx, .xls or .csv files are accepted."
       )
     ).toBeInTheDocument();
     // A single invalid file in the batch clears the WHOLE selection, valid

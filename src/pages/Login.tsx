@@ -101,28 +101,24 @@ function Login({ onLogin }: LoginProps) {
         <h1>Admit</h1>
         <p>Postgraduate Admissions Management System</p>
 
-        <label>Username</label>
+        <label htmlFor="username">Username</label>
         <input
+          id="username"
           type="text"
           value={username}
           onChange={(e) => setUsername(e.target.value)}
           placeholder="Enter your username"
-          // ADDED: Enter submits from the username field too, not just from
-          // the password field. Tabbing to password first was an unnecessary
-          // step for anyone who types their username and hits Enter.
           onKeyDown={(e) => {
             if (e.key === "Enter") handleLogin();
           }}
-          // ADDED: prevents the browser autocapitalising the first letter on
-          // mobile/touch keyboards. Usernames are case-sensitive on the
-          // backend, so "Admin" would fail where "admin" succeeds.
           autoCapitalize="none"
           autoCorrect="off"
           disabled={isSubmitting}
         />
-
-        <label>Password</label>
+ 
+        <label htmlFor="password">Password</label>
         <input
+          id="password"
           type="password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
@@ -132,7 +128,6 @@ function Login({ onLogin }: LoginProps) {
           }}
           disabled={isSubmitting}
         />
-
         {error && <p className="login-error">{error}</p>}
 
         <button onClick={handleLogin} disabled={isSubmitting}>

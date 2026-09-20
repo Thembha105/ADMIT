@@ -1,166 +1,412 @@
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
-import { MemoryRouter, Routes, Route, useLocation } from "react-router-dom";
+import { MemoryRouter } from "react-router-dom";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 import Login from "./Login";
+import { login, ApiError } from "../api/client";
 
-// CHANGED: Login.tsx now calls the real login() from ../api/client instead
-// of checking hardcoded mock credentials inline. Since these are unit tests
-// (no real backend running), login() is mocked here — each test controls
-// what it resolves/rejects with, instead of hitting an actual server.
-import { login } from "../api/client";
 
-vi.mock("../api/client", () => ({
-  login: vi.fn(),
-}));
+// Mock the API client.
+// This allows us to test how Login.tsx behaves when the backend
+// returns different results.
+vi.mock("../api/client", () => {
+  class ApiError extends Error {
+    status: number;
 
-function LocationDisplay() {
-  const location = useLocation();
-  return <div data-testid="location">{location.pathname}</div>;
-}
+    constructor(status: number, message: string) {
+      super(message);
+      this.status = status;
+    }
+  }
 
-// ADDED: shared render helper — every test needs the same Router/Routes
-// wrapper, so this avoids repeating it in each test.
-function renderLogin(onLogin = vi.fn()) {
-  render(
-    <MemoryRouter initialEntries={["/"]}>
-      <Routes>
-        <Route path="/" element={<Login onLogin={onLogin} />} />
-        <Route path="/dashboard" element={<LocationDisplay />} />
-      </Routes>
-    </MemoryRouter>
+  return {
+    login: vi.fn(),
+    ApiError,
+  };
+});
+
+
+// Mock React Router's navigate function.
+// This allows us to check that successful login navigates
+// to the dashboard.
+const mockNavigate = vi.fn();
+
+vi.mock("react-router-dom", async () => {
+  const actual = await vi.importActual<typeof import("react-router-dom")>(
+    "react-router-dom"
   );
-  return onLogin;
-}
 
-describe("Login", () => {
+  return {
+    ...actual,
+    useNavigate: () => mockNavigate,
+  };
+});
+
+
+describe("Login page", () => {
+
   beforeEach(() => {
-    // ADDED: reset the mock's call history/behavior between tests, so one
-    // test's mockResolvedValueOnce/mockRejectedValueOnce doesn't leak into
-    // the next.
-    vi.mocked(login).mockReset();
+    vi.clearAllMocks();
   });
 
-  // CHANGED: was "allows an administrator to log in", hardcoded email/
-  // password check. Now mocks login() to resolve with a real
-  // TokenResponse-shaped object, since Login.tsx no longer branches on
-  // specific credential strings — it calls the real login() for every role.
-  it("logs in an admin and navigates to the dashboard", async () => {
-    vi.mocked(login).mockResolvedValueOnce({
-      access_token: "fake-token",
-      token_type: "bearer",
-      user_id: 1,
+
+  // ---------------------------------------------------------
+  // TEST 1: PAGE RENDERS
+  // ---------------------------------------------------------
+
+  it("renders the login page correctly", () => {
+    render(
+      <MemoryRouter>
+        <Login onLogin={vi.fn()} />
+      </MemoryRouter>
+    );
+
+    expect(
+      screen.getByRole("heading", { name: "Admit" })
+    ).toBeInTheDocument();
+
+    expect(
+      screen.getByLabelText("Username")
+    ).toBeInTheDocument();
+
+    expect(
+      screen.getByLabelText("Password")
+    ).toBeInTheDocument();
+
+    expect(
+      screen.getByRole("button", { name: "Sign in" })
+    ).toBeInTheDocument();
+  });
+
+
+  // ---------------------------------------------------------
+  // TEST 2: EMPTY FORM
+  // ---------------------------------------------------------
+
+  it("does not call the backend when username and password are empty", async () => {
+    const mockOnLogin = vi.fn();
+
+    render(
+      <MemoryRouter>
+        <Login onLogin={mockOnLogin} />
+      </MemoryRouter>
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Sign in" })
+    );
+
+    expect(
+      await screen.findByText(
+        "Please enter both a username and a password."
+      )
+    ).toBeInTheDocument();
+
+    expect(login).not.toHaveBeenCalled();
+    expect(mockOnLogin).not.toHaveBeenCalled();
+  });
+
+
+  // ---------------------------------------------------------
+  // TESTS 3–7: FIVE DIFFERENT USER ROLES
+  // ---------------------------------------------------------
+
+  const testAccounts = [
+    {
+      username: "admin",
+      role: "admin",
+    },
+    {
+      username: "test_convener",
+      role: "convener",
+    },
+    {
+      username: "test_committee",
+      role: "committee_member",
+    },
+    {
+      username: "test_committee2",
+      role: "committee_member",
+    },
+    {
+      username: "test_committee3",
+      role: "committee_member",
+    },
+  ] as const;
+
+
+  testAccounts.forEach(({ username, role }) => {
+
+    it(`logs in successfully as ${username}`, async () => {
+      const mockOnLogin = vi.fn();
+
+      vi.mocked(login).mockResolvedValue({
+        role,
+      });
+
+      render(
+        <MemoryRouter>
+          <Login onLogin={mockOnLogin} />
+        </MemoryRouter>
+      );
+
+      fireEvent.change(
+        screen.getByLabelText("Username"),
+        {
+          target: { value: username },
+        }
+      );
+
+      fireEvent.change(
+        screen.getByLabelText("Password"),
+        {
+          target: { value: "test-password" },
+        }
+      );
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Sign in" })
+      );
+
+      await waitFor(() => {
+        expect(login).toHaveBeenCalledTimes(1);
+      });
+
+      expect(login).toHaveBeenCalledWith({
+        username,
+        password: "test-password",
+      });
+
+      expect(mockOnLogin).toHaveBeenCalledWith(role);
+
+      expect(mockNavigate).toHaveBeenCalledWith(
+        "/dashboard",
+        { replace: true }
+      );
+    });
+
+  });
+
+
+  // ---------------------------------------------------------
+  // TEST 8: WRONG PASSWORD / USERNAME
+  // ---------------------------------------------------------
+
+  it("shows an error when the backend returns 401", async () => {
+    const mockOnLogin = vi.fn();
+
+    vi.mocked(login).mockRejectedValue(
+      new ApiError(401, "Invalid username or password")
+    );
+
+    render(
+      <MemoryRouter>
+        <Login onLogin={mockOnLogin} />
+      </MemoryRouter>
+    );
+
+    fireEvent.change(
+      screen.getByLabelText("Username"),
+      {
+        target: { value: "admin" },
+      }
+    );
+
+    fireEvent.change(
+      screen.getByLabelText("Password"),
+      {
+        target: { value: "wrong-password" },
+      }
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Sign in" })
+    );
+
+    expect(
+      await screen.findByText(
+        "Incorrect username or password."
+      )
+    ).toBeInTheDocument();
+
+    expect(mockOnLogin).not.toHaveBeenCalled();
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+
+  
+
+  // ---------------------------------------------------------
+  // TEST 10: BACKEND CANNOT BE REACHED
+  // ---------------------------------------------------------
+
+  it("shows a server error when the backend cannot be reached", async () => {
+    vi.mocked(login).mockRejectedValue(
+      new Error("Failed to fetch")
+    );
+
+    render(
+      <MemoryRouter>
+        <Login onLogin={vi.fn()} />
+      </MemoryRouter>
+    );
+
+    fireEvent.change(
+      screen.getByLabelText("Username"),
+      {
+        target: { value: "admin" },
+      }
+    );
+
+    fireEvent.change(
+      screen.getByLabelText("Password"),
+      {
+        target: { value: "some-password" },
+      }
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Sign in" })
+    );
+
+    expect(
+      await screen.findByText(
+        "Could not reach the server. Is the backend running?"
+      )
+    ).toBeInTheDocument();
+
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+
+  // ---------------------------------------------------------
+  // TEST 11: ENTER KEY SUBMITS
+  // ---------------------------------------------------------
+
+  it("submits the login when Enter is pressed", async () => {
+    vi.mocked(login).mockResolvedValue({
       role: "admin",
     });
 
-    const onLogin = renderLogin();
+    render(
+      <MemoryRouter>
+        <Login onLogin={vi.fn()} />
+      </MemoryRouter>
+    );
 
-    // CHANGED: placeholder is now "Enter your username" — the form field
-    // itself changed from email to username (see Login.tsx's comments).
-    fireEvent.change(screen.getByPlaceholderText("Enter your username"), {
+    fireEvent.change(
+      screen.getByLabelText("Username"),
+      {
+        target: { value: "admin" },
+      }
+    );
+
+    fireEvent.change(
+      screen.getByLabelText("Password"),
+      {
+        target: { value: "test-password" },
+      }
+    );
+
+    fireEvent.keyDown(
+      screen.getByLabelText("Password"),
+      {
+        key: "Enter",
+        code: "Enter",
+      }
+    );
+
+    await waitFor(() => {
+      expect(login).toHaveBeenCalledTimes(1);
+    });
+  });
+
+
+  // ---------------------------------------------------------
+  // TEST 12: LOADING STATE
+  // ---------------------------------------------------------
+
+  it("shows the loading state while login is being processed", async () => {
+    let resolveLogin!: (value: { role: "admin" }) => void;
+
+    vi.mocked(login).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveLogin = resolve;
+        })
+    );
+
+    render(
+      <MemoryRouter>
+        <Login onLogin={vi.fn()} />
+      </MemoryRouter>
+    );
+
+    const usernameInput = screen.getByLabelText("Username");
+    const passwordInput = screen.getByLabelText("Password");
+
+    fireEvent.change(usernameInput, {
       target: { value: "admin" },
     });
-    fireEvent.change(screen.getByPlaceholderText("Enter your password"), {
-      target: { value: "ChangeMe123!" },
+
+    fireEvent.change(passwordInput, {
+      target: { value: "test-password" },
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Sign in" })
+    );
 
-    // ADDED: login() is now async — the UI update happens after a promise
-    // resolves, so waitFor() is required (the old synchronous mock-credential
-    // check didn't need it).
-    await waitFor(() => {
-      expect(onLogin).toHaveBeenCalledWith("admin");
+    expect(
+      await screen.findByRole("button", { name: "Signing in..." })
+    ).toBeInTheDocument();
+
+    expect(usernameInput).toBeDisabled();
+    expect(passwordInput).toBeDisabled();
+
+    resolveLogin({ role: "admin" });
+  });
+
+
+  // ---------------------------------------------------------
+  // TEST 13: USERNAME IS TRIMMED
+  // ---------------------------------------------------------
+
+  it("removes whitespace around the username before calling the backend", async () => {
+    vi.mocked(login).mockResolvedValue({
+      role: "admin",
     });
+
+    render(
+      <MemoryRouter>
+        <Login onLogin={vi.fn()} />
+      </MemoryRouter>
+    );
+
+    fireEvent.change(
+      screen.getByLabelText("Username"),
+      {
+        target: { value: "  admin  " },
+      }
+    );
+
+    fireEvent.change(
+      screen.getByLabelText("Password"),
+      {
+        target: { value: "test-password" },
+      }
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Sign in" })
+    );
+
     await waitFor(() => {
-      expect(screen.getByTestId("location")).toHaveTextContent("/dashboard");
+      expect(login).toHaveBeenCalledWith({
+        username: "admin",
+        password: "test-password",
+      });
     });
   });
 
-  // CHANGED: "convenor" -> "convener", matching the real backend role
-  // string now used throughout (see types.ts).
-  it("logs in a convener and navigates to the dashboard", async () => {
-    vi.mocked(login).mockResolvedValueOnce({
-      access_token: "fake-token",
-      token_type: "bearer",
-      user_id: 2,
-      role: "convener",
-    });
-
-    const onLogin = renderLogin();
-
-    fireEvent.change(screen.getByPlaceholderText("Enter your username"), {
-      target: { value: "test_convener" },
-    });
-    fireEvent.change(screen.getByPlaceholderText("Enter your password"), {
-      target: { value: "TestConvener123!" },
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-
-    await waitFor(() => {
-      expect(onLogin).toHaveBeenCalledWith("convener");
-    });
-    await waitFor(() => {
-      expect(screen.getByTestId("location")).toHaveTextContent("/dashboard");
-    });
-  });
-
-  // CHANGED: "committee" -> "committee_member", matching the real backend
-  // role string.
-  it("logs in a committee member and navigates to the dashboard", async () => {
-    vi.mocked(login).mockResolvedValueOnce({
-      access_token: "fake-token",
-      token_type: "bearer",
-      user_id: 3,
-      role: "committee_member",
-    });
-
-    const onLogin = renderLogin();
-
-    fireEvent.change(screen.getByPlaceholderText("Enter your username"), {
-      target: { value: "test_committee" },
-    });
-    fireEvent.change(screen.getByPlaceholderText("Enter your password"), {
-      target: { value: "TestCommittee123!" },
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-
-    await waitFor(() => {
-      expect(onLogin).toHaveBeenCalledWith("committee_member");
-    });
-    await waitFor(() => {
-      expect(screen.getByTestId("location")).toHaveTextContent("/dashboard");
-    });
-  });
-
-  // CHANGED: was "rejects incorrect credentials", spied on window.alert().
-  // Login.tsx no longer uses alert() at all — errors show via inline
-  // `error` state instead. This test now checks for that text on the page,
-  // and simulates a backend rejection by making the mocked login() reject
-  // — the same way the real ApiError would on a 401.
-  it("shows an inline error on incorrect credentials, without navigating", async () => {
-    vi.mocked(login).mockRejectedValueOnce(new Error("Invalid credentials"));
-
-    const onLogin = renderLogin();
-
-    fireEvent.change(screen.getByPlaceholderText("Enter your username"), {
-      target: { value: "wronguser" },
-    });
-    fireEvent.change(screen.getByPlaceholderText("Enter your password"), {
-      target: { value: "wrongpassword" },
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-
-    await waitFor(() => {
-      expect(
-        screen.getByText("Incorrect username or password")
-      ).toBeInTheDocument();
-    });
-
-    expect(onLogin).not.toHaveBeenCalled();
-    expect(screen.queryByTestId("location")).not.toBeInTheDocument();
-  });
 });

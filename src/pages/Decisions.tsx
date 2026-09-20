@@ -8,7 +8,7 @@ import { apiDownload, apiFetch, ApiError } from "../api/client";//calling backen
 
 
 interface Program {
-  id: number; //Only the id is needed, to know which programme's decisions to show and export.
+  id: number; //Only the id is needed to know which programme's decisions to show and export.
 }
 
 interface ExportResult {
@@ -22,7 +22,21 @@ interface ExportRow {
   "Academic Plan": string;
   "Last Name": string;
   "First Name": string;
-  "Decision": string; // stored wording from the DB, shown exactly as ASR receives it
+  "Decision": string; // stored wording from the DB
+  //not yet sent to the faculty, and not already in the latest ASR
+  "New"?: boolean;
+}
+
+//  GET /decisions/mismatches/{program_id} where this system and the faculty's records (latest ASR) disagree
+interface Mismatch {
+  "Campus Id": string;
+  "Last Name": string;
+  "First Name": string;
+  "Decision": string | null;
+  "ASR Program Action": string | null;
+  "ASR Program Status": string | null;
+  "ASR Program Reason"?: string | null;
+  "Issue": string;
 }
 
 // This export's columns, in the export's order.
@@ -40,8 +54,6 @@ interface DecisionsProps {
 
 const ACADEMIC_PLANS = ["SH001CSC05", "SH001CSC06"];
 
-// Picks the badge colour modifier defined in index.css from the stored
-// wording's opening words. Colour only — the text shown is never changed.
 function badgeModifier(decision: string): string {
   if (decision.startsWith("Firm Offer")) return "accept";
   if (decision.startsWith("Conditional Offer")) return "conditional";
@@ -70,6 +82,10 @@ function Decisions({ role }: DecisionsProps) {
   const [academicPlan, setAcademicPlan] = useState("All academic plans");
   const [sortDesc, setSortDesc] = useState(true);
   const [showFilter, setShowFilter] = useState(true);
+  
+  const [onlyNew, setOnlyNew] = useState(true);
+  const [mismatches, setMismatches] = useState<Mismatch[]>([]);
+  const [showMismatches, setShowMismatches] = useState(false);
   const [showExport, setShowExport] = useState(false);
 
   const [programId, setProgramId] = useState<number | null>(null);
@@ -101,6 +117,14 @@ function Decisions({ role }: DecisionsProps) {
         if (cancelled) return;
 
         setRows(exportRows);
+
+        // disagreements with the faculty's records so it loads failure itself.
+        try {
+          const found = await apiFetch<Mismatch[]>(`/decisions/mismatches/${firstProgramId}`);
+          if (!cancelled && Array.isArray(found)) setMismatches(found);
+        } catch {
+          if (!cancelled) setMismatches([]);
+        }
       } catch (err) {
         if (cancelled) return;
         setLoadError(
@@ -133,7 +157,7 @@ function Decisions({ role }: DecisionsProps) {
     setSearchDecision("");
   }
 
-  // Filter options are the decisions actually stored in the DB, not a fixed list.
+  // Filter options are the decisions actually stored in the DB
   const decisionOptions = useMemo(
     () => Array.from(new Set(rows.map((row) => row.Decision))).sort(),
     [rows]
@@ -141,6 +165,18 @@ function Decisions({ role }: DecisionsProps) {
 
   const activeFilterCount =
     activeCategories.length + (academicPlan !== "All academic plans" ? 1 : 0);
+
+  // the rows the export will write- the Decision, Academic Plan and New filters, but not the search box (search is only for finding someone)
+  const exportable = useMemo(
+    () =>
+      rows.filter(
+        (row) =>
+          (!onlyNew || row.New === true) &&
+          (activeCategories.length === 0 || activeCategories.includes(row.Decision)) &&
+          (academicPlan === "All academic plans" || row["Academic Plan"] === academicPlan)
+      ),
+    [rows, onlyNew, activeCategories, academicPlan]
+  );
 
   const results = useMemo(() => {
     return rows
@@ -161,13 +197,15 @@ function Decisions({ role }: DecisionsProps) {
           academicPlan === "All academic plans" ||
           row["Academic Plan"] === academicPlan;
 
-        return matchesSearch && matchesCategory && matchesPlan;
+        const matchesNew = !onlyNew || row.New === true;
+
+        return matchesSearch && matchesCategory && matchesPlan && matchesNew;
       })
       .sort((a, b) => {
         const order = a.Decision.localeCompare(b.Decision);
         return sortDesc ? order : -order;
       });
-  }, [rows, searchDecision, activeCategories, academicPlan, sortDesc]);
+  }, [rows, searchDecision, activeCategories, academicPlan, sortDesc, onlyNew]);
 
   async function handleExport() {
     if (programId === null) {
@@ -178,9 +216,17 @@ function Decisions({ role }: DecisionsProps) {
     setExporting(true);
     setExportError("");
     try {
-      const result = await apiFetch<ExportResult>(`/decisions/export/${programId}`, {
-        method: "POST",
-      });
+      //the export uses the page's filters, so each stage can be sent as its own list (e.g. only new Firm Offers for SH001CSC05)
+      const params = new URLSearchParams();
+      if (onlyNew) params.set("only_new", "true");
+      activeCategories.forEach((decision) => params.append("decision", decision));
+      if (academicPlan !== "All academic plans") params.set("academic_plan", academicPlan);
+      const query = params.toString();
+
+      const result = await apiFetch<ExportResult>(
+        `/decisions/export/${programId}${query ? `?${query}` : ""}`,
+        { method: "POST" }
+      );
       setExportResult(result);
       setShowExport(true);
     } catch (err) {
@@ -318,6 +364,18 @@ function Decisions({ role }: DecisionsProps) {
                   </select>
                 </div>
 
+                <div className="filter-section">
+                  <p className="filter-label">Send to faculty</p>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={onlyNew}
+                      onChange={(e) => setOnlyNew(e.target.checked)}
+                    />{" "}
+                    Only new decisions (not yet sent, and not already in the latest ASR)
+                  </label>
+                </div>
+
                 {activeFilterCount > 0 && (
                   <button
                     type="button"
@@ -338,10 +396,14 @@ function Decisions({ role }: DecisionsProps) {
                     type="button"
                     className="btn-primary"
                     onClick={handleExport}
-                    disabled={exporting || rows.length === 0}
+                    disabled={exporting || exportable.length === 0}
                   >
                     {exporting ? "Generating export..." : "Generate Decision Export"}
                   </button>
+                  <p className="export-hint">
+                    Exports the {exportable.length} decision{exportable.length === 1 ? "" : "s"} matching
+                    the filters above (the search box is not applied).
+                  </p>
                   {exportError && <p className="error-message">{exportError}</p>}
                 </>
               ) : (
@@ -350,6 +412,53 @@ function Decisions({ role }: DecisionsProps) {
                 </p>
               )}
             </div>
+
+            {/* where this system and the faculty's records disagree */}
+            {mismatches.length > 0 && (
+              <div className="asr-mismatch-panel">
+                <button
+                  type="button"
+                  className="asr-mismatch-toggle"
+                  onClick={() => setShowMismatches((current) => !current)}
+                >
+                  ⚠ {mismatches.length === 1 ? "1 applicant disagrees" : `${mismatches.length} applicants disagree`}{" "}
+                  with the faculty's records (latest ASR) {showMismatches ? "▲" : "▼"}
+                </button>
+
+                {showMismatches && (
+                  <table className="applicant-table">
+                    <thead>
+                      <tr>
+                        <th>Campus Id</th>
+                        <th>Name</th>
+                        <th>Decision here</th>
+                        <th>Faculty record</th>
+                        <th>Issue</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {mismatches.map((m) => (
+                        <tr
+                          key={m["Campus Id"]}
+                          className="applicant-row"
+                          onClick={() => navigate(`/applicants/${m["Campus Id"]}`)}
+                        >
+                          <td>{m["Campus Id"]}</td>
+                          <td>{m["First Name"]} {m["Last Name"]}</td>
+                          <td>{m.Decision ?? "—"}</td>
+                          <td>
+                            {[m["ASR Program Action"], m["ASR Program Status"], m["ASR Program Reason"]]
+                              .filter(Boolean)
+                              .join(" / ") || "—"}
+                          </td>
+                          <td>{m.Issue}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            )}
 
             {/* the table's columns are the export's columns*/}
             <div className="applicant-table-container">
@@ -361,7 +470,11 @@ function Decisions({ role }: DecisionsProps) {
                   review appear on the Applicants section.
                 </div>
               ) : results.length === 0 ? (
-                <div className="no-results">No decisions match your search or filters.</div>
+                <div className="no-results">
+                  {onlyNew && rows.every((row) => row.New !== true)
+                    ? "No new decisions since the last export. Untick \"Only new decisions\" to see all of them."
+                    : "No decisions match your search or filters."}
+                </div>
               ) : (
                 <table className="applicant-table">
                   <thead>
@@ -390,6 +503,7 @@ function Decisions({ role }: DecisionsProps) {
                           <span className={`decision-badge ${badgeModifier(row.Decision)}`}>
                             {row.Decision}
                           </span>
+                          {row.New && <span className="new-tag">New</span>}
                         </td>
                       </tr>
                     ))}

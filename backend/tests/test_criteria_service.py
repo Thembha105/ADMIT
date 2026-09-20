@@ -216,7 +216,7 @@ def test_update_nonexistent_pathway_raises_valueerror(db, program, admin_user):
 
 def test_updating_threshold_reclassifies_existing_applications(
     db, program, admin_user, make_applicant, make_application, make_mark
-):
+, make_uct_marks):
     """
     Confirmed via a debug trace (not just asserted blind): a 65.0 average
     against 70/55 thresholds classifies "borderline" -> DecisionStatus.
@@ -239,7 +239,7 @@ def test_updating_threshold_reclassifies_existing_applications(
 
     applicant = make_applicant("RECALC001", source=ApplicantPathway.CSC05)
     application = make_application(applicant)
-    make_mark(applicant, 65.0)  # borderline under a 70/55 band
+    make_uct_marks(applicant, 65.0)  # borderline under a 70/55 band
 
     criteria_service.create_criteria(
         db, program_id=program.id, source=ApplicantPathway.CSC05,

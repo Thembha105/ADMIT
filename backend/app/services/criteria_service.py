@@ -314,6 +314,38 @@ def recalculate_all_decisions(db, program_id: int, source: ApplicantPathway,
         } for decision in new_decisions)
         updated.extend(new_decisions)
 
+    # ADDED: a changed decision can move the Status column (e.g. an automatic
+    # Firm Offer makes the applicant Ready to register). Votes are looked up
+    # once for the whole batch rather than per application.
+    if updated:
+        from app.models import CommitteeVote
+        changed_ids = {d.application_id for d in updated}
+        voted_ids = {
+            application_id for (application_id,) in
+            db.query(CommitteeVote.application_id)
+            .filter(CommitteeVote.application_id.in_(changed_ids))
+            .distinct()
+            .all()
+        }
+        application_by_id = {a.id: a for a in applications}
+        for decision in updated:
+            application = application_by_id.get(decision.application_id)
+            if application is None:
+                continue
+            new_app_status = application_service.lifecycle_status(
+                decision, decision.application_id in voted_ids,
+            )
+            if application.status != new_app_status:
+                audit_entries.append({
+                    "table_name": "Application",
+                    "record_id": application.id,
+                    "field_changed": "status",
+                    "old_value": getattr(application.status, "value", application.status),
+                    "new_value": new_app_status.value,
+                    "changed_by": triggered_by,
+                })
+                application.status = new_app_status
+
     # One statement for every audit entry rather than one insert each.
     audit_service.log_changes_bulk(db, audit_entries)
 

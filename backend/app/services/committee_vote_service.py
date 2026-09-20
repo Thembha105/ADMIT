@@ -108,6 +108,11 @@ def cast_vote(db, application_id: int, voter_id: int, vote: CommitteeVoteChoice)
     audit_service.log_change(
         db, "CommitteeVote", committee_vote.id, "create", None, vote.value, voter_id,
     )
+
+    # ADDED: a first vote moves the Status column from Applied to Reviewed.
+    from app.services import application_service
+    application_service.sync_status(db, application_id, voter_id)
+
     return committee_vote
 
 

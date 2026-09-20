@@ -38,7 +38,7 @@ def test_unverified_marks_are_excluded(db, make_applicant, make_mark):
     every mark as PENDING_VERIFICATION, so if this rule broke, unreviewed
     data would silently start driving real outcomes.
     """
-    applicant = make_applicant("AVG002")
+    applicant = make_applicant("AVG002", source=ApplicantPathway.CSC06)
     make_mark(applicant, 90.0, course_id="CSC2001F", status=MarkStatus.VERIFIED)
     make_mark(applicant, 10.0, course_id="CSC2002S", status=MarkStatus.PENDING_VERIFICATION)
 
@@ -52,7 +52,7 @@ def test_rejected_marks_are_also_excluded(db, make_applicant, make_mark):
     reviewer actively rejected must be excluded just as firmly as one nobody
     has looked at yet.
     """
-    applicant = make_applicant("AVG003")
+    applicant = make_applicant("AVG003", source=ApplicantPathway.CSC06)
     make_mark(applicant, 80.0, course_id="CSC2001F", status=MarkStatus.VERIFIED)
     make_mark(applicant, 20.0, course_id="CSC2002S", status=MarkStatus.REJECTED)
 
@@ -96,7 +96,7 @@ def test_equivalency_adjustment_is_applied(db, make_applicant, make_mark):
     MANUAL_TESTING_LOG.md Test 4). This test exists so that regression
     cannot recur unnoticed.
     """
-    applicant = make_applicant("ADJ001")
+    applicant = make_applicant("ADJ001", source=ApplicantPathway.CSC06)
     make_mark(
         applicant, 80.0, course_id="EXT101",
         source=MarkSource.EXTERNAL, equivalency_adjustment=0.9,
@@ -110,7 +110,7 @@ def test_mixed_uct_and_external_marks(db, make_applicant, make_mark):
     A realistic case: an applicant with both UCT marks (adjustment 1.0) and
     external marks (adjusted). Both count, each with its own factor.
     """
-    applicant = make_applicant("ADJ002")
+    applicant = make_applicant("ADJ002", source=ApplicantPathway.CSC06)
     make_mark(applicant, 70.0, course_id="CSC2001F", source=MarkSource.UCT,
               equivalency_adjustment=1.0)
     make_mark(applicant, 80.0, course_id="EXT101", source=MarkSource.EXTERNAL,
@@ -159,7 +159,7 @@ def test_verifying_a_mark_makes_it_count_toward_the_average(db, make_applicant, 
     verification is included after. Ties the two halves of this file
     together rather than testing each in isolation.
     """
-    applicant = make_applicant("VER003")
+    applicant = make_applicant("VER003", source=ApplicantPathway.CSC06)
     mark = make_mark(applicant, 88.0, status=MarkStatus.PENDING_VERIFICATION)
 
     assert mark_service.calculate_average(db, applicant.id) is None
@@ -230,7 +230,7 @@ def test_none_included_courses_counts_every_mark(db, make_applicant, make_mark):
     for a programme whose convener hasn't set a course list, so existing
     programmes keep working unchanged.
     """
-    applicant = make_applicant("INC001")
+    applicant = make_applicant("INC001", source=ApplicantPathway.CSC06)
     make_mark(applicant, 60.0, course_id="CSC2001F")
     make_mark(applicant, 80.0, course_id="MAM1000W")  # not a CS course
 
@@ -239,7 +239,7 @@ def test_none_included_courses_counts_every_mark(db, make_applicant, make_mark):
 
 def test_only_included_courses_count(db, make_applicant, make_mark):
     """The core rule: marks outside the included set are excluded entirely."""
-    applicant = make_applicant("INC002")
+    applicant = make_applicant("INC002", source=ApplicantPathway.CSC06)
     make_mark(applicant, 60.0, course_id="CSC2001F")
     make_mark(applicant, 80.0, course_id="CSC2002S")
     make_mark(applicant, 10.0, course_id="MAM1000W")  # excluded
@@ -310,7 +310,7 @@ def test_inclusion_and_verification_both_apply(db, make_applicant, make_mark):
     The two filters compose: a mark must be BOTH verified AND in the
     included set. Neither rule overrides the other.
     """
-    applicant = make_applicant("INC005")
+    applicant = make_applicant("INC005", source=ApplicantPathway.CSC06)
     make_mark(applicant, 60.0, course_id="CSC2001F", status=MarkStatus.VERIFIED)
     make_mark(applicant, 90.0, course_id="CSC2002S", status=MarkStatus.PENDING_VERIFICATION)
     make_mark(applicant, 10.0, course_id="MAM1000W", status=MarkStatus.VERIFIED)
@@ -357,3 +357,55 @@ def test_get_included_courses_returns_none_when_unset():
     assert mark_service.get_included_courses(None) is None            # field null
     assert mark_service.get_included_courses({}) is None              # no key
     assert mark_service.get_included_courses({"included_courses": []}) is None  # empty list
+
+
+# ══════════════════════════════════════════════════════════════════
+# ADDED: top-3 average for UCT (CSC05) applicants — the spec's rule:
+# average of the best 3 of the 4 CS course marks; with exactly 3, all 3;
+# with fewer than 3, no decision can be made yet.
+# ══════════════════════════════════════════════════════════════════
+
+def test_uct_average_uses_best_three_of_four(db, make_applicant, make_mark):
+    applicant = make_applicant("TOP3001", source=ApplicantPathway.CSC05)
+    for course, value in [("CSC2001F", 80.0), ("CSC2002S", 70.0), ("CSC3002F", 60.0), ("CSC3003S", 40.0)]:
+        make_mark(applicant, value, course_id=course)
+
+    # (80 + 70 + 60) / 3 = 70 — the 40 is dropped
+    assert mark_service.calculate_average(db, applicant.id) == pytest.approx(70.0)
+
+
+def test_uct_average_with_exactly_three_marks_uses_all_three(db, make_applicant, make_mark):
+    applicant = make_applicant("TOP3002", source=ApplicantPathway.CSC05)
+    for course, value in [("CSC2001F", 90.0), ("CSC2002S", 60.0), ("CSC3002F", 60.0)]:
+        make_mark(applicant, value, course_id=course)
+
+    assert mark_service.calculate_average(db, applicant.id) == pytest.approx(70.0)
+
+
+def test_uct_applicant_with_fewer_than_three_marks_has_no_average(db, make_applicant, make_mark):
+    applicant = make_applicant("TOP3003", source=ApplicantPathway.CSC05)
+    make_mark(applicant, 95.0, course_id="CSC2001F")
+    make_mark(applicant, 95.0, course_id="CSC2002S")
+
+    # Only 2 courses completed — cannot decide yet, so no average (not 95)
+    assert mark_service.calculate_average(db, applicant.id) is None
+
+
+def test_external_applicant_keeps_plain_average(db, make_applicant, make_mark):
+    applicant = make_applicant("TOP3004", source=ApplicantPathway.CSC06)
+    make_mark(applicant, 80.0, course_id="CSC2001F")
+    make_mark(applicant, 60.0, course_id="CSC2002S")
+
+    assert mark_service.calculate_average(db, applicant.id) == pytest.approx(70.0)
+
+
+def test_bulk_average_matches_single_for_top_three(db, make_applicant, make_mark):
+    uct = make_applicant("TOP3005", source=ApplicantPathway.CSC05)
+    for course, value in [("CSC2001F", 80.0), ("CSC2002S", 70.0), ("CSC3002F", 60.0), ("CSC3003S", 40.0)]:
+        make_mark(uct, value, course_id=course)
+    short = make_applicant("TOP3006", source=ApplicantPathway.CSC05)
+    make_mark(short, 99.0, course_id="CSC2001F")
+
+    bulk = mark_service.calculate_averages_bulk(db, [uct.id, short.id])
+    assert bulk[uct.id] == pytest.approx(mark_service.calculate_average(db, uct.id))
+    assert bulk[short.id] is None

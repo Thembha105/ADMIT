@@ -61,6 +61,7 @@ def record_decision(
         audit_service.log_change(
             db, "AdmissionDecision", decision.id, "create", None, decision_status, created_by,
         )
+        _sync_application_status(db, application_id, created_by)
         return decision
 
     status_changed = decision.decision_status != decision_status
@@ -80,7 +81,15 @@ def record_decision(
     if status_changed:
         decision.exported_at = None
 
+    _sync_application_status(db, application_id, created_by)
     return decision
+
+
+def _sync_application_status(db, application_id: int, changed_by: int | None) -> None:
+    """ADDED: a new or changed decision can move the Status column."""
+    from app.services import application_service
+    db.flush()
+    application_service.sync_status(db, application_id, changed_by)
 
 
 def get_latest_decisions_bulk(db, application_ids: list[int]) -> dict[int, AdmissionDecision]:
@@ -253,7 +262,7 @@ def _write_decision_workbook(rows: list[dict]):
     return buffer
 
 
-def build_decision_export_workbook(db, program_id: int) -> tuple:
+def build_decision_export_workbook(db, program_id: int, **filters) -> tuple:
     """
     ADDED: builds the outbound Decisions workbook in memory with no side
     effects — no disk write, no marking decisions exported. Used by the
@@ -266,11 +275,11 @@ def build_decision_export_workbook(db, program_id: int) -> tuple:
     """
     from app.services import application_service
 
-    rows = application_service.export_decision_list(db, program_id)
+    rows = application_service.export_decision_list(db, program_id, **filters)
     return _write_decision_workbook(rows), get_export_download_name()
 
 
-def export_to_asr(db, program_id: int, exported_by: int) -> dict:
+def export_to_asr(db, program_id: int, exported_by: int, **filters) -> dict:
     """
     Builds the outbound Decisions-<program_code>-<date>.xlsx, writes it to
     disk, and marks every included decision as exported.
@@ -282,7 +291,9 @@ def export_to_asr(db, program_id: int, exported_by: int) -> dict:
     """
     from app.services import application_service
 
-    rows = application_service.export_decision_list(db, program_id)
+    # ADDED: filters (only_new / decisions / academic_plan) pass straight
+    # through, so each stage can be exported as its own list.
+    rows = application_service.export_decision_list(db, program_id, **filters)
     buffer = _write_decision_workbook(rows)
 
     file_path = get_export_file_path(db, program_id)

@@ -138,6 +138,7 @@ def list_applicants_for_program(db, program_id: int) -> list[dict]:
     are genuinely different things.
     """
     from app.models import Application, AdmissionDecision, Mark, MarkStatus
+    from app.services import application_service
 
     # Query 1 — applications for this program (defines who's on the page).
     applications = db.query(Application).filter_by(program_id=program_id).all()
@@ -181,13 +182,11 @@ def list_applicants_for_program(db, program_id: int) -> list[dict]:
         decision = latest_decision_by_application.get(application.id) if application else None
 
         applicant_marks = marks_by_applicant.get(applicant.id, [])
-        if applicant_marks:
-            # Mirrors mark_service.calculate_average's formula exactly
-            # (mark * equivalency_adjustment), kept consistent so this page
-            # and the ranking engine never disagree about an applicant's average.
-            average = sum(m.mark * m.equivalency_adjustment for m in applicant_marks) / len(applicant_marks)
-        else:
-            average = None
+        # CHANGED: uses mark_service's shared rule (top-3 average for CSC05,
+        # plain average for CSC06) so this page and the ranking engine never
+        # disagree about an applicant's average.
+        from app.services import mark_service
+        average = mark_service.average_of_marks(applicant_marks, applicant.source)
 
         rows.append({
             "id": applicant.id,
@@ -201,6 +200,22 @@ def list_applicants_for_program(db, program_id: int) -> list[dict]:
             "decision_status": decision.decision_status if decision else None,
             "average": round(average, 2) if average is not None else None,
             "marks_count": len(applicant_marks),
+            # ADDED: the faculty's own record (latest ASR) and whether it
+            # disagrees with the decision here.
+            "asr_program_action": application.asr_program_action if application else None,
+            "asr_program_status": application.asr_program_status if application else None,
+            "asr_program_reason": application.asr_program_reason if application else None,
+            "asr_mismatch": (
+                application_service.asr_mismatch(
+                    decision.decision_status if decision else None,
+                    decision.exported_at if decision else None,
+                    application_service.asr_state(
+                        application.asr_program_action, application.asr_program_status,
+                        application.asr_program_reason,
+                    ),
+                )
+                if application else None
+            ),
         })
 
     return rows

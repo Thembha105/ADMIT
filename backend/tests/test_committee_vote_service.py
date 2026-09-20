@@ -195,7 +195,7 @@ def test_convener_decision_closes_voting_before_any_votes(
 
     decision_service.record_decision(
         db, application_to_vote_on.id, DecisionStatus.ACCEPTED,
-        "convener_decision", "Decided before any votes", None, admin_user.id,
+        "convener_decision", None, admin_user.id,
     )
 
     with pytest.raises(ValueError):
@@ -216,7 +216,7 @@ def test_convener_decision_closes_voting_after_some_votes(
 
     decision_service.record_decision(
         db, application_to_vote_on.id, DecisionStatus.REJECTED,
-        "convener_decision", "Convener overrides mid-vote", None, admin_user.id,
+        "convener_decision", None, admin_user.id,
     )
 
     with pytest.raises(ValueError):
@@ -238,7 +238,7 @@ def test_under_review_decision_does_not_close_voting(
 
     decision_service.record_decision(
         db, application_to_vote_on.id, DecisionStatus.UNDER_REVIEW,
-        "automated", "recalculated after criteria change", None, admin_user.id,
+        "automated", None, admin_user.id,
     )
 
     # Should NOT raise — UNDER_REVIEW leaves voting open.

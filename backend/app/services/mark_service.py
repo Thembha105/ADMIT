@@ -18,7 +18,7 @@ of add_mark()'s upsert logic, for the same reason applicant_service flagged —
 known overlap between bulk-import and manual-entry paths, not resolved here.
 """
  
-from app.models import Mark, MarkSource, MarkStatus
+from app.models import Mark, MarkSource, MarkStatus, ApplicantPathway
 from app.services import audit_service
  
  
@@ -134,6 +134,37 @@ def get_included_courses(weighting_rules) -> set[str] | None:
     return set(courses)
 
 
+# ADDED: the spec's ranking rule for UCT (CSC05) applicants — the "top-3
+# average": the average of the best 3 of the 4 CS course marks (CSC2001F,
+# CSC2002S, CSC3002F, CSC3003S). With exactly 3 marks it is the average of
+# all 3; with fewer than 3 no decision can be made yet, so there is no
+# average. External (CSC06) applicants are ranked on a plain average of
+# their marks, as the spec gives no top-3 rule for them.
+TOP_N_UCT = 3
+
+
+def average_of_marks(marks, source) -> float | None:
+    """
+    The one place the averaging rule lives — calculate_average,
+    calculate_averages_bulk and applicant_service's list all call this, so
+    the Applicants page and the ranking can never disagree.
+    """
+    values = [
+        m.mark * (m.equivalency_adjustment if m.equivalency_adjustment is not None else 1.0)
+        for m in marks
+    ]
+    if not values:
+        return None
+
+    if getattr(source, "value", source) == ApplicantPathway.CSC05.value:
+        if len(values) < TOP_N_UCT:
+            return None  # fewer than 3 courses completed — cannot decide yet
+        best = sorted(values, reverse=True)[:TOP_N_UCT]
+        return sum(best) / TOP_N_UCT
+
+    return sum(values) / len(values)
+
+
 def calculate_average(db, applicant_id: int, included_courses: set[str] | None = None) -> float | None:
     """
     Average of this applicant's verified marks, adjusted for institution
@@ -158,14 +189,15 @@ def calculate_average(db, applicant_id: int, included_courses: set[str] | None =
     Passing None means "count everything", which is both the old behaviour
     and the correct behaviour for a programme with no course list set.
     """
+    from app.models import Applicant
+
     verified = get_verified_marks(db, applicant_id)
 
     if included_courses is not None:
         verified = [m for m in verified if _mark_matches_included_courses(m, included_courses)]
 
-    if not verified:
-        return None
-    return sum(m.mark * m.equivalency_adjustment for m in verified) / len(verified)
+    applicant = db.get(Applicant, applicant_id)
+    return average_of_marks(verified, applicant.source if applicant else None)
 
 
 def calculate_averages_bulk(db, applicant_ids: list[int],
@@ -193,11 +225,13 @@ def calculate_averages_bulk(db, applicant_ids: list[int],
     if not applicant_ids:
         return {}
 
+    from app.models import Applicant
+
     unique_ids = list(set(applicant_ids))
     averages: dict[int, float | None] = {applicant_id: None for applicant_id in unique_ids}
 
-    totals: dict[int, float] = {}
-    counts: dict[int, int] = {}
+    marks_by_applicant: dict[int, list] = {}
+    source_by_applicant: dict[int, object] = {}
 
     # Chunked because some drivers cap bind parameters per statement; a few
     # large round-trips still beat one round-trip per applicant.
@@ -212,13 +246,13 @@ def calculate_averages_bulk(db, applicant_ids: list[int],
         for mark in marks:
             if included_courses is not None and not _mark_matches_included_courses(mark, included_courses):
                 continue
-            adjustment = mark.equivalency_adjustment if mark.equivalency_adjustment is not None else 1.0
-            totals[mark.applicant_id] = totals.get(mark.applicant_id, 0.0) + mark.mark * adjustment
-            counts[mark.applicant_id] = counts.get(mark.applicant_id, 0) + 1
+            marks_by_applicant.setdefault(mark.applicant_id, []).append(mark)
+        # Pathway decides which rule applies (top-3 for CSC05) — one query per chunk.
+        for applicant_id, source in db.query(Applicant.id, Applicant.source).filter(Applicant.id.in_(chunk)):
+            source_by_applicant[applicant_id] = source
 
-    for applicant_id, count in counts.items():
-        if count:
-            averages[applicant_id] = totals[applicant_id] / count
+    for applicant_id, applicant_marks in marks_by_applicant.items():
+        averages[applicant_id] = average_of_marks(applicant_marks, source_by_applicant.get(applicant_id))
 
     return averages
 
@@ -490,3 +524,120 @@ def verify_all_pending_for_program(db, program_id: int, verified_by: int) -> dic
         "verified_count": len(pending),
         "message": f"{len(pending)} marks verified",
     }
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# ADDED: direct mark entry (the Marks screen)
+#
+# The spec asks for marks to be typed in directly instead of the
+# download-fill-upload spreadsheet round trip: the administrator enters UCT
+# marks looked up in PeopleSoft, and the convener / committee enter CSC06
+# marks read off transcripts. Both use the same four CS course columns.
+# Storage follows the importers exactly: CSC05 marks are UCT marks keyed by
+# course_id; CSC06 marks are external marks keyed by course_name.
+# ════════════════════════════════════════════════════════════════════════════
+
+ENTRY_COURSES = ["CSC2001F", "CSC2002S", "CSC3002F", "CSC3003S"]
+
+
+def _find_course_mark(db, applicant, course_code: str):
+    if applicant.source == ApplicantPathway.CSC05:
+        return db.query(Mark).filter_by(
+            applicant_id=applicant.id, source=MarkSource.UCT, course_id=course_code,
+        ).first()
+    return db.query(Mark).filter_by(
+        applicant_id=applicant.id, source=MarkSource.EXTERNAL, course_name=course_code,
+    ).first()
+
+
+def set_course_mark(db, applicant_id: int, course_code: str, value: float | None,
+                    entered_by: int | None) -> Mark | None:
+    """
+    Creates, updates or clears (value=None) one course mark. A mark typed in
+    by a person counts as verified, the same as add_mark(). Every change is
+    audit-logged. Returns the mark, or None when it was cleared.
+    """
+    from app.models import Applicant
+
+    if course_code not in ENTRY_COURSES:
+        raise ValueError(f"Unknown course {course_code}. Expected one of {', '.join(ENTRY_COURSES)}.")
+    if value is not None and not (0 <= value <= 100):
+        raise ValueError("A mark must be between 0 and 100.")
+
+    applicant = db.get(Applicant, applicant_id)
+    if applicant is None:
+        raise ValueError(f"No applicant found with id {applicant_id}")
+
+    existing = _find_course_mark(db, applicant, course_code)
+
+    if value is None:
+        if existing is not None:
+            audit_service.log_change(db, "Mark", existing.id, "mark", existing.mark, None, entered_by)
+            db.delete(existing)
+            db.flush()
+        return None
+
+    if existing is not None:
+        if existing.mark != value:
+            audit_service.log_change(db, "Mark", existing.id, "mark", existing.mark, value, entered_by)
+            existing.mark = value
+        if existing.status != MarkStatus.VERIFIED:
+            audit_service.log_change(db, "Mark", existing.id, "status", existing.status, MarkStatus.VERIFIED, entered_by)
+            existing.status = MarkStatus.VERIFIED
+            existing.verified = True
+        db.flush()
+        return existing
+
+    if applicant.source == ApplicantPathway.CSC05:
+        return add_mark(db, applicant.id, MarkSource.UCT, value, course_id=course_code, created_by=entered_by)
+    return add_mark(db, applicant.id, MarkSource.EXTERNAL, value, course_name=course_code, created_by=entered_by)
+
+
+def marks_grid(db, program_id: int, source: str | None = None) -> list[dict]:
+    """
+    Every applicant in the programme with their four course marks — what the
+    Marks screen shows. Three queries in total, whatever the cohort size.
+    """
+    from app.models import Application, Applicant
+
+    query = (
+        db.query(Applicant)
+        .join(Application, Application.applicant_id == Applicant.id)
+        .filter(Application.program_id == program_id)
+    )
+    if source:
+        query = query.filter(Applicant.source == ApplicantPathway(source))
+    applicants = query.order_by(Applicant.last_name, Applicant.first_name).all()
+    if not applicants:
+        return []
+
+    marks = db.query(Mark).filter(Mark.applicant_id.in_([a.id for a in applicants])).all()
+    by_applicant: dict[int, list] = {}
+    for mark in marks:
+        by_applicant.setdefault(mark.applicant_id, []).append(mark)
+
+    rows = []
+    for applicant in applicants:
+        entered = {}
+        verified = []
+        for mark in by_applicant.get(applicant.id, []):
+            code = mark.course_id if mark.source == MarkSource.UCT else mark.course_name
+            if code in ENTRY_COURSES:
+                entered[code] = {
+                    "mark": mark.mark,
+                    "status": mark.status.value if mark.status else None,
+                }
+            if mark.status == MarkStatus.VERIFIED:
+                verified.append(mark)
+        average = average_of_marks(verified, applicant.source)
+        rows.append({
+            "applicant_id": applicant.id,
+            "student_number": applicant.student_number,
+            "first_name": applicant.first_name,
+            "last_name": applicant.last_name,
+            "source": applicant.source.value,
+            "institution": applicant.institution,
+            "marks": entered,
+            "average": round(average, 2) if average is not None else None,
+        })
+    return rows

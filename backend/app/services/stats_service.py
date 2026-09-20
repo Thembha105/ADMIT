@@ -25,6 +25,7 @@ from app.models import (
     AdmissionDecision,
     ApplicantPathway,
     ApplicationStatus,
+    CommitteeVote,
 )
 
 
@@ -66,15 +67,39 @@ def get_program_stats(db, program_id: int) -> dict:
     # per group" needs a window function or correlated subquery, which is
     # more complexity than this volume justifies.
     decisions = (
-        db.query(AdmissionDecision.application_id, AdmissionDecision.decision_status)
+        db.query(
+            AdmissionDecision.application_id,
+            AdmissionDecision.decision_status,
+            AdmissionDecision.decision_type,
+        )
         .join(Application, Application.id == AdmissionDecision.application_id)
         .filter(Application.program_id == program_id)
         .order_by(AdmissionDecision.decision_date.desc())
         .all()
     )
     latest_by_application: dict[int, str] = {}
-    for application_id, decision_status in decisions:
+    latest_type_by_application: dict[int, str | None] = {}
+    for application_id, decision_status, decision_type in decisions:
         latest_by_application.setdefault(application_id, decision_status)
+        latest_type_by_application.setdefault(application_id, decision_type)
+
+    # Query 4 — applications in this programme with at least one committee
+    # vote. "Reviewed" = voted on by the committee, but the convener has not
+    # recorded a final decision yet.
+    voted_application_ids = {
+        application_id
+        for (application_id,) in (
+            db.query(CommitteeVote.application_id)
+            .join(Application, Application.id == CommitteeVote.application_id)
+            .filter(Application.program_id == program_id)
+            .distinct()
+            .all()
+        )
+    }
+    reviewed = sum(
+        1 for application_id in voted_application_ids
+        if latest_type_by_application.get(application_id) != "convener_decision"
+    )
 
     decision_counts = {"under_review": 0, "conditional_offers": 0, "firm_offers": 0, "rejected": 0}
     for decision_status in latest_by_application.values():
@@ -93,7 +118,9 @@ def get_program_stats(db, program_id: int) -> dict:
         "internal": pathway_counts.get(ApplicantPathway.CSC05, 0),
         "external": pathway_counts.get(ApplicantPathway.CSC06, 0),
         "applied": status_counts.get(ApplicationStatus.APPLIED, 0),
-        "reviewed": status_counts.get(ApplicationStatus.REVIEWED, 0),
+        # CHANGED: applications with at least one committee vote and no final
+        # decision from the convener yet (see Query 4).
+        "reviewed": reviewed,
         "decision_pending": status_counts.get(ApplicationStatus.DECISION_PENDING, 0),
         "under_review": decision_counts["under_review"],
         "conditional_offers": decision_counts["conditional_offers"],

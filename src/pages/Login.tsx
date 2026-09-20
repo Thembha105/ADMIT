@@ -2,34 +2,17 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import "../index.css";
 import type { Role } from "../types";
-// CHANGED: now also imports ApiError, so a genuine 401 can be told apart
-// from a backend that simply isn't reachable — see the catch block below.
 import { login, ApiError } from "../api/client";
+//A genuine 401 can be told apart from a backend that simply isn't reachable  see the catch block below.
 
 interface LoginProps {
   onLogin: (role: Role) => void;
 }
 
-// CHANGED (earlier): this file previously ran a "hybrid" login — three
-// hardcoded mock email/password checks, where only the admin path also
-// quietly made a real backend call behind the scenes. That hack existed
-// because only one real user account (admin) existed in the database at the
-// time. Now that convener and committee_member accounts genuinely exist,
-// this is a single, real login() call for every role — no mock branches, no
-// hardcoded credentials.
-//
-// REMOVED (earlier): mapBackendRole() is no longer needed. It used to
-// translate the backend's role strings ("convener"/"committee_member") into
-// the frontend's old, differently-spelled Role type ("convenor"/"committee").
-// Role now matches the backend's strings exactly (see types.ts), so
-// TokenResponse.role is used directly with no translation step.
+// Role now matches the backend's strings exactly
+// Then TokenResponse.role is used directly with no translation step.
 
 function Login({ onLogin }: LoginProps) {
-  // CHANGED (earlier): "email" -> "username" throughout. The backend has
-  // always authenticated by username, not email (see
-  // user_service.authenticate_user) — the old form only said "Email"
-  // because the three hardcoded mock credentials happened to look like
-  // email addresses. That was never a real backend requirement.
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -40,10 +23,10 @@ function Login({ onLogin }: LoginProps) {
   async function handleLogin() {
     setError("");
 
-    // ADDED: guard against submitting an empty form. Without this, blank
-    // fields produce a 401 from the backend and the user is told their
-    // credentials are wrong — when really they just haven't typed anything.
-    // Cheaper and clearer to catch it here than to round-trip to the server.
+    /* guard against submitting an empty form. Without this, blank
+     fields produce a 401 from the backend and the user is told their
+     credentials are wrong when really they just haven't typed anything.
+     Cheaper and clearer to catch it here than to round-trip to the server.*/
     if (!username.trim() || !password) {
       setError("Please enter both a username and a password.");
       return;
@@ -52,37 +35,23 @@ function Login({ onLogin }: LoginProps) {
     setIsSubmitting(true);
 
     try {
-      // One real call for every role — no per-role branches.
-      const result = await login({ username: username.trim(), password });
-      // result.role is used as-is; Role's string values match what the
-      // backend returns (see types.ts).
+      const result = await login({ username: username.trim(), password })
       onLogin(result.role as Role);
-      // CHANGED: replace, so the login screen isn't left behind in history.
-      // Otherwise Back from the dashboard returns to a filled-in login form,
-      // and Back again from there could re-enter the app.
+      /*replace, so the login screen isn't left behind in history for browser back button*/
       navigate("/dashboard", { replace: true });
     } catch (err) {
       console.error(err);
-      // CHANGED: previously this catch showed "Incorrect username or
-      // password" for EVERY failure — including failures that had nothing
-      // to do with credentials. A backend that isn't running throws a fetch
-      // error, not a 401, and reporting that as bad credentials sends
-      // whoever hits it off investigating passwords and database rows
-      // instead of checking whether the server is up. (This cost real
-      // debugging time during development.)
-      //
-      // ApiError carries the actual HTTP status (see api/client.ts), so the
-      // three cases can now be distinguished:
-      //   - 401        -> genuinely wrong credentials
-      //   - other 4xx/5xx -> the backend responded, but something else is wrong
-      //   - not an ApiError at all -> the request never reached the backend
+      
+      
+      /* ApiError carries the actual HTTP status (see api/client.ts), so the
+       three cases can now be distinguished:
+        - 401        = genuinely wrong credentials
+        - other 4xx/5xx = the backend responded, but something else is wrong
+        - not an ApiError at all = the request never reached the backend*/
       if (err instanceof ApiError) {
         if (err.status === 401) {
           setError("Incorrect username or password.");
         } else if (err.status === 403) {
-          // The backend returns 403 specifically for a deactivated account
-          // (see auth.py) — worth surfacing distinctly, since retyping the
-          // password will never fix it.
           setError("This account is inactive. Contact an administrator.");
         } else {
           setError(`Login failed (${err.status}). ${err.message}`);
@@ -111,6 +80,7 @@ function Login({ onLogin }: LoginProps) {
           onKeyDown={(e) => {
             if (e.key === "Enter") handleLogin();
           }}
+          // prevents the browser autocapitalising the first letter on mobile/touch keyboards.
           autoCapitalize="none"
           autoCorrect="off"
           disabled={isSubmitting}

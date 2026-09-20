@@ -24,6 +24,7 @@ interface ImportResult {
   marks_created: number;
   marks_updated: number;
   rows_skipped: number;
+  rows_not_cs_honours: number;
   flagged_count: number;
   imported_at: string;
 }
@@ -33,7 +34,6 @@ interface ASRImportProps {
 }
 
 function ASRImport({ role }: ASRImportProps) {
-  // admin-only 
   if (role !== "admin") {
     return <Navigate to="/dashboard" replace />;
   }
@@ -60,18 +60,11 @@ function ASRImport({ role }: ASRImportProps) {
       .finally(() => setLoadingPrograms(false));
   }, []);
 
-  // Original only accepted a single file (`selectedFile: File | null`
-  // via event.target.files?.[0]). The backend's import endpoint takes
-  // a LIST of files (one import can be an ASR file + a separate marks file
-  // together), so this is now File[], and the input below has `multiple`.
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
 
-  // ADDED: this whole validation block is new. The original file only had
-  // accept=".xlsx,.xls" on the <input>, which is a soft browser hint only —
-  // a user can still choose "All Files" and pick anything. This explicitly
-  // checks the real filename extension and rejects anything else with a
-  // clear message, satisfying the team's own stated requirement:
-  // "File type must be validated as only excel type files accepted."
+  /*  This explicitly checks the real filename extension and rejects anything else with a
+  clear message, satisfying the team's own stated requirement:
+   "File type must be validated as only excel type files accepted."*/
   const ALLOWED_EXTENSIONS = [".xlsx", ".xls", ".csv"];
 
   function isValidSpreadsheet(file: File): boolean {
@@ -79,9 +72,7 @@ function ASRImport({ role }: ASRImportProps) {
     return ALLOWED_EXTENSIONS.some((ext) => name.endsWith(ext));
   }
 
-  // Original handleFileChange just stored whatever single file
-  // was picked, with no validation at all. This version validates every
-  // selected file before accepting any of them.
+  // This validates every selected file before accepting any of them.
   function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
     const files = event.target.files;
     if (!files || files.length === 0) return;
@@ -91,7 +82,7 @@ function ASRImport({ role }: ASRImportProps) {
 
     if (invalidFiles.length > 0) {
       setError(
-        `${invalidFiles.map((f) => f.name).join(", ")} — only .xlsx, .xls or .csv files are accepted.`
+        `${invalidFiles.map((f) => f.name).join(", ")} - only .xlsx, .xls or .csv files are accepted.`
       );
       setSelectedFiles([]);
       event.target.value = ""; // reset input so the same bad file can be re-picked after fixing it
@@ -103,9 +94,6 @@ function ASRImport({ role }: ASRImportProps) {
     setError(null);
   }
 
-  // CHANGED: this is the committing import — direct equivalent of the
-  // original file's only upload function (handleUpload), renamed to
-  // handleImport for clarity.
   const [importResult, setImportResult] = useState<ImportResult | null>(
     null
   );
@@ -130,7 +118,7 @@ function ASRImport({ role }: ASRImportProps) {
       const result = await apiUpload<ImportResult>(
         `/imports/batch/${selectedProgramId}`,
         selectedFiles,
-        "files" // CHANGED: real backend expects field name "files" (plural), not "file"
+        "files"
       );
       setImportResult(result);
     } catch (err) {
@@ -150,13 +138,10 @@ function ASRImport({ role }: ASRImportProps) {
 
       <main className="main">
         <h1>ASR Import</h1>
-        {/* Subtitle updated to explain that CSC05/CSC06 pathway
-            detection is automatic — confirmed in import_service.py that
-            the backend reads each row's academic plan and assigns the
-            pathway itself.  */}
+        {/* to explain that CSC05/CSC06 pathway since detection is automatic  */}
         <p className="page-subtitle">
           Upload the latest ASR spreadsheet. CSC05 (internal) and CSC06
-          (external) applicants are detected automatically from the file —
+          (external) applicants are detected automatically from the file -
           no need to separate them beforehand.
         </p>
 
@@ -166,8 +151,8 @@ function ASRImport({ role }: ASRImportProps) {
             Select one or more Excel or CSV files containing application records.
           </p>
 
-          {/* ADDED: shows which real programme the import will target,
-              fetched from the backend rather than assumed. */}
+          {/*shows which real programme the import will target,
+              fetched from the backend */}
           {loadingPrograms ? (
             <p>Loading programme...</p>
           ) : programs.length === 0 ? (
@@ -184,7 +169,7 @@ function ASRImport({ role }: ASRImportProps) {
             </p>
           )}
 
-          {/* Now allows multiple files instead of one */}
+          {/* allows multiple files */}
           <input
             type="file"
             accept=".xlsx,.xls,.csv"
@@ -248,6 +233,10 @@ function ASRImport({ role }: ASRImportProps) {
               <div className="result-item">
                 <p className="result-label">Rows Skipped</p>
                 <p className="result-value">{importResult.rows_skipped}</p>
+              </div>
+              <div className="result-item">
+                <p className="result-label">Other Programmes Ignored</p>
+                <p className="result-value">{importResult.rows_not_cs_honours ?? 0}</p>
               </div>
               <div className="result-item">
                 <p className="result-label">Flagged for Review</p>

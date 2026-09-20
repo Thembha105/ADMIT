@@ -44,25 +44,12 @@ interface CriteriaProps {
 const MAX_ACCEPT_THRESHOLD = 100;
 const MIN_REJECT_THRESHOLD = 50;
 
-// ADDED: the courses that can count toward an average ("which courses count"
-// is part of the admissions criteria). No list saved means all four count.
-const COURSES = ["CSC2001F", "CSC2002S", "CSC3002F", "CSC3003S"];
-
-function coursesOf(row: CriteriaRow | null): string[] {
-  return row?.weighting_rules?.included_courses ?? COURSES;
-}
-
-function sameCourses(a: string[], b: string[]): boolean {
-  return a.length === b.length && [...a].sort().join() === [...b].sort().join();
-}
-
 interface Draft {
   accept: string;
   reject: string;
-  courses: string[];
 }
 
-const EMPTY_DRAFT: Draft = { accept: "", reject: "", courses: COURSES };
+const EMPTY_DRAFT: Draft = { accept: "", reject: "" };
 
 const PATHWAYS: { value: "csc05" | "csc06"; label: string }[] = [
   { value: "csc05", label: "CSC05 - Internal Students" },
@@ -164,7 +151,6 @@ function Criteria({ role }: CriteriaProps) {
           draftValues[row.source] = {
             accept: String(row.threshold_accept),
             reject: String(row.threshold_reject),
-            courses: coursesOf(row),
           };
         }
         setCriteriaRows(byPathway);
@@ -195,16 +181,6 @@ function Criteria({ role }: CriteriaProps) {
       ...current,
       [pathway]: { ...current[pathway], [field]: value },
     }));
-  }
-
-  function toggleCourse(pathway: string, course: string) {
-    setDrafts((current) => {
-      const courses = current[pathway].courses;
-      const next = courses.includes(course)
-        ? courses.filter((c) => c !== course)
-        : COURSES.filter((c) => c === course || courses.includes(c));
-      return { ...current, [pathway]: { ...current[pathway], courses: next } };
-    });
   }
 
   /*calls the real endpoint, and distinguishes
@@ -238,15 +214,6 @@ function Criteria({ role }: CriteriaProps) {
       flash("error", "Accept threshold must be greater than reject threshold.");
       return;
     }
-    // Same rule the backend checks (criteria_service.validate_weighting_rules)
-    if (draft.courses.length === 0) {
-      flash("error", "Choose at least one course to count.");
-      return;
-    }
-    if (pathway === "csc05" && draft.courses.length < 3) {
-      flash("error", "UCT (CSC05) applicants are ranked on their best 3 courses, so choose at least 3.");
-      return;
-    }
 
     setSaving(pathway);
     setErrorMessage("");
@@ -259,12 +226,9 @@ function Criteria({ role }: CriteriaProps) {
         /* Only the fields that actually changed are sent. CriteriaUpdate
          now supports true partial updates (see schemas/criteria.py), so
          there's no need to resend both thresholds every time.*/
-        const body: Record<string, unknown> = {};
+        const body: Record<string, number> = {};
         if (accept !== existing.threshold_accept) body.threshold_accept = accept;
         if (reject !== existing.threshold_reject) body.threshold_reject = reject;
-        if (!sameCourses(draft.courses, coursesOf(existing))) {
-          body.weighting_rules = { included_courses: draft.courses };
-        }
 
         if (Object.keys(body).length === 0) {
           flash("saved", `${pathway.toUpperCase()} - no changes to save.`);
@@ -284,10 +248,7 @@ function Criteria({ role }: CriteriaProps) {
             source: pathway,
             threshold_accept: accept,
             threshold_reject: reject,
-            // No list = all four courses count
-            weighting_rules: sameCourses(draft.courses, COURSES)
-              ? null
-              : { included_courses: draft.courses },
+            weighting_rules: null,
           },
         });
       }
@@ -319,7 +280,6 @@ function Criteria({ role }: CriteriaProps) {
         ? {
             accept: String(existing.threshold_accept),
             reject: String(existing.threshold_reject),
-            courses: coursesOf(existing),
           }
         : EMPTY_DRAFT,
     }));
@@ -346,15 +306,6 @@ function Criteria({ role }: CriteriaProps) {
               <div className="threshold-item">
                 <label>Reject Threshold:</label>
                 <p className="threshold-value">{existing.threshold_reject}%</p>
-              </div>
-              <div className="threshold-item">
-                <label>Courses counted:</label>
-                <p className="threshold-value">
-                  {sameCourses(coursesOf(existing), COURSES)
-                    ? "All four CS courses"
-                    : coursesOf(existing).join(", ")}
-                  {pathway === "csc05" && " (best 3)"}
-                </p>
               </div>
 
               {/* how many of THIS pathway's applicants actually fall
@@ -422,19 +373,6 @@ function Criteria({ role }: CriteriaProps) {
                 />
               </div>
 
-              <fieldset className="form-group course-choices">
-                <legend>Courses counted toward the average:</legend>
-                {COURSES.map((course) => (
-                  <label key={course} className="course-choice">
-                    <input
-                      type="checkbox"
-                      checked={draft.courses.includes(course)}
-                      onChange={() => toggleCourse(pathway, course)}
-                    />{" "}
-                    {course}
-                  </label>
-                ))}
-              </fieldset>
 
               <div className="form-buttons">
                 <button

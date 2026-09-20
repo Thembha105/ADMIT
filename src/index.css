@@ -1383,21 +1383,3 @@ body {
 
 .result-accept { color: #0f5132; }
 .result-reject { color: #842029; }
-
-/* Criteria page: course checkboxes */
-.course-choices {
-    border: none;
-    padding: 0;
-}
-
-.course-choices legend {
-    margin-bottom: 6px;
-}
-
-.course-choice {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    margin-right: 16px;
-    font-weight: normal;
-}

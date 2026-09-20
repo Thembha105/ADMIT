@@ -5,18 +5,15 @@ import Sidebar from "../components/Sidebar";
 import type {Role} from "../types";
 import { apiFetch, ApiError } from "../api/client";
 
-
-
-// Applicant attribute type — one row of GET /api/applicants/list/{program_id}
 type Applicant = {
     id: number;
-    student_number: string;      // Campus ID
+    student_number: string;      
     first_name: string;
     last_name: string;
     source: string | null;       // "csc05" | "csc06"
     average: number | null;      // null when there are no verified marks yet
     application_status: string | null;
-    decision_status: string | null;  // stored in ASR's own words, e.g. "Firm Offer"
+    decision_status: string | null;  
 };
 
 interface Program {
@@ -38,12 +35,9 @@ const ACADEMICPLANS = [
 const STATUSES = [
     { value: "applied", label: "Applied" },
     { value: "reviewed", label: "Reviewed" },
-    { value: "decision_pending", label: "Decision pending" },
+    { value: "ready_to_register", label: "Ready to register" },
 ];
 
-// Matches the Decision column by how the stored ASR wording starts, so
-// "Conditional Offer: Change application from CSC05 to CSC06" is found
-// under "Conditional Offer".
 const DECISIONS = [
     "Firm Offer",
     "Conditional Offer",
@@ -51,14 +45,12 @@ const DECISIONS = [
     "Under Review",
 ];
 
-
-// The academic plan as ASR writes it, e.g. "SH001CSC05"
 function academicPlanOf(applicant: Applicant): string {
     return applicant.source ? `SH001${applicant.source.toUpperCase()}` : "—";
 }
 
 
-// "decision_pending" -> "Decision pending"
+// "ready_to_register" -> "Ready to register"
 function formatStatus(value: string | null): string {
     if (!value) return "—";
     return value.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
@@ -67,30 +59,21 @@ function formatStatus(value: string | null): string {
 
 // Where the applicant page starts
 function Applicants({ role }: ApplicantsProps) {
-    //all initialised variables
     const [applicants, setApplicants] = useState<Applicant[]>([]);
-
     const [loading, setLoading] = useState(true);
-
     const [loadError, setLoadError] = useState<string | null>(null);
-
     const [searchApplicant, setSearchApplicant] = useState("");
-
+    
     const [activeStatuses, setActiveStatuses] =
         useState<string[]>([]);
-
     const [academicPlan, setAcademicPlan] =
         useState("All academic plans");
-
     const [selectedDecision, setSelectedDecision] =
         useState("All decisions");
-
     const [sortDesc, setSortDesc] =
         useState(true);
-
     const [showFilter, setShowFilter] =
         useState(true);
-
 
     // Load the applicants from the backend
     useEffect(() => {
@@ -255,7 +238,6 @@ function Applicants({ role }: ApplicantsProps) {
 
             <Sidebar role={role} active="applicants" />
 
-
             {/* Main content displayed on page */}
 
             <main className="main">
@@ -334,7 +316,6 @@ function Applicants({ role }: ApplicantsProps) {
 
                     </button>
 
-
                     <button
                         type="button"
                         className="sort-button"
@@ -348,7 +329,6 @@ function Applicants({ role }: ApplicantsProps) {
                     </button>
 
                 </div>
-
 
                 {/* Filter section */}
 

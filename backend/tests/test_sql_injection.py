@@ -220,35 +220,35 @@ def test_update_applicant_with_malicious_motivation_text(db, make_applicant, pay
 
 
 # ══════════════════════════════════════════════════════════════════
-# decision_reason — free text on AdmissionDecision, written by a
-# convener/committee, exported to a real .xlsx faculty can open
+# decision_status — free text on AdmissionDecision (ASR wording), written by
+# a convener, exported to a real .xlsx faculty can open. CHANGED: this used
+# to test decision_reason, which was removed; decision_status is now the
+# free-text column, so the same check applies to it.
 # ══════════════════════════════════════════════════════════════════
 
 @pytest.mark.parametrize("payload", INJECTION_PAYLOADS)
-def test_decision_reason_with_injection_is_stored_literally(
+def test_decision_status_with_injection_is_stored_literally(
     db, program, admin_user, make_applicant, make_application, payload
 ):
     """
-    decision_reason is free text a human writes when recording a decision
-    (e.g. "2-1 vote to accept — strong motivation"). Also worth checking
-    here since it's later read back out for the committee_vote_service
-    auto-generated summaries AND written into the exported .xlsx faculty
-    receive — injection into a value that round-trips through a real
-    exported file is worth a specific check, not just an assumption that
-    "free text is free text everywhere".
+    decision_status is free text (the decision in ASR's words, e.g.
+    "Conditional Offer: Change application from CSC05 to CSC06"), and it is
+    written into the exported .xlsx faculty receive — injection into a value
+    that round-trips through a real exported file is worth a specific check,
+    not just an assumption that "free text is free text everywhere".
     """
     applicant = make_applicant(f"DECREASON{abs(hash(payload)) % 10000}")
     application = make_application(applicant)
 
     decision = decision_service.record_decision(
-        db, application.id, DecisionStatus.ACCEPTED,
-        "manual", payload, None, admin_user.id,
+        db, application.id, payload,
+        "manual", None, admin_user.id,
     )
 
-    assert decision.decision_reason == payload
+    assert decision.decision_status == payload.strip()
 
     fetched = decision_service.get_latest_decision(db, application.id)
-    assert fetched.decision_reason == payload
+    assert fetched.decision_status == payload.strip()
 
 
 # ══════════════════════════════════════════════════════════════════

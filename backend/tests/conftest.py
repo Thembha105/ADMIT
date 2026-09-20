@@ -150,6 +150,21 @@ def make_mark(db):
 
 
 @pytest.fixture
+def make_uct_marks(make_mark):
+    """
+    ADDED: gives a UCT (CSC05) applicant three verified marks of the same
+    value on three different courses. UCT applicants are ranked on the
+    top-3 average and need at least 3 marks, so a test that wants "an
+    average of X" for a CSC05 applicant uses this instead of one make_mark.
+    """
+    def _make(applicant, mark_value: float, **kwargs):
+        return [
+            make_mark(applicant, mark_value, course_id=course, **kwargs)
+            for course in ("CSC2001F", "CSC2002S", "CSC3002F")
+        ]
+    return _make
+
+@pytest.fixture
 def make_application(db, program):
     """Factory linking an applicant to the test programme."""
     def _make(applicant, status=ApplicationStatus.APPLIED):

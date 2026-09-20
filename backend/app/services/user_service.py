@@ -27,6 +27,7 @@ PERMISSIONS: dict[UserRole, set[str]] = {
         "manage_applicants",
         "edit_applicant",
         "create_mark",
+        "enter_marks",       # ADDED: the Marks screen (UCT marks from PeopleSoft)
         "import_data",
         "import_marks",
         "verify_mark",
@@ -37,6 +38,7 @@ PERMISSIONS: dict[UserRole, set[str]] = {
     UserRole.CONVENER: {
         "edit_applicant",
         "create_mark",
+        "enter_marks",       # ADDED: the Marks screen (CSC06 marks from transcripts)
         "import_marks",
         "set_criteria",
         "verify_mark",
@@ -57,6 +59,9 @@ PERMISSIONS: dict[UserRole, set[str]] = {
         # still recorded in the database exactly as before — this only removes
         # the ability to skip voting and record a decision unilaterally.
         "cast_vote",
+        # ADDED: the spec has the convener OR committee members enter CSC06
+        # marks read off transcripts. Deliberately narrower than create_mark.
+        "enter_marks",
         "view_all",
     },
 }

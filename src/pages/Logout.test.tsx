@@ -9,8 +9,8 @@ import type { Role } from "../types";
 
 /**
  * Covers the logout hole: before this, "Logout" was a plain <NavLink to="/">
- * that changed the URL and nothing else — the JWT stayed in localStorage and
- * the route guard only consulted React state — so the browser Back button
+ * that changed the URL and nothing else the JWT stayed in localStorage and
+ * the route guard only consulted React state so the browser Back button
  * walked straight back into the app with a live session.
  *
  * These tests drive the real Sidebar and a guard built the same way App.tsx
@@ -143,8 +143,7 @@ describe("logout", () => {
     setToken("a-real-looking-jwt");
     setStoredRole("convener");
 
-    // A refresh remounts with no in-memory role — the token and stored role
-    // are all that remain, and they must be enough.
+    // A refresh remounts with no in-memory role the token and stored role are all that remain, and they must be enough.
     render(
       <MemoryRouter initialEntries={["/dashboard"]}>
         <App initialRole={null} />

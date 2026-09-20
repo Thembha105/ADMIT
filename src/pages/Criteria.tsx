@@ -165,7 +165,7 @@ function Criteria({ role }: CriteriaProps) {
 
   /*calls the real endpoint, and distinguishes
    creating a pathway's criteria for the first time (POST) from updating
-   one that already exists (PATCH) — a new programme has neither pathway
+   one that already exists (PATCH) - a new programme has neither pathway
   set yet, so both cases are real.*/
   async function handleSave(pathway: "csc05" | "csc06") {
     if (!isEditor || programId === null) return;
@@ -215,7 +215,7 @@ function Criteria({ role }: CriteriaProps) {
         if (reject !== existing.threshold_reject) body.threshold_reject = reject;
 
         if (Object.keys(body).length === 0) {
-          setSaveMessage(`${pathway.toUpperCase()} — no changes to save.`);
+          setSaveMessage(`${pathway.toUpperCase()} - no changes to save.`);
           setTimeout(() => setSaveMessage(""), 3000);
           setSaving(null);
           return;
@@ -242,7 +242,7 @@ function Criteria({ role }: CriteriaProps) {
       await refreshSummary(programId, pathway);
       /* mentions recalculation explicitly. A threshold change
        genuinely re-evaluates every application on this pathway on the
-       backend (criteria_service.recalculate_all_decisions) — the old
+       backend (criteria_service.recalculate_all_decisions) - the old
        message ("saved successfully!") didn't say that, and it matters:
        this isn't a cosmetic save, it can change real decisions.*/
       setSaveMessage(
@@ -334,8 +334,7 @@ function Criteria({ role }: CriteriaProps) {
             </div>
           ) : (
             /*A pathway with no criteria yet is a real, valid state
-            now (e.g. a brand new programme) — not something the old
-             hardcoded defaults could ever show.*/
+            now (e.g. a brand new programme) */
             <p>No criteria set yet for this pathway.</p>
           )}
         </div>

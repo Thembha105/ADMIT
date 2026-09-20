@@ -16,28 +16,32 @@ import { setToken, setStoredRole, parseContentDispositionFilename } from "../api
 const EXPORT_ROWS = [
   {
     "Campus Id": "NKSMZW005", "Academic Plan": "SH001CSC05", "Last Name": "Nkosi",
-    "First Name": "Mzwandile", "Decision": "Conditional Offer",
+    "First Name": "Mzwandile", "Decision": "Conditional Offer", "New": true,
   },
   {
     "Campus Id": "VNDEMM001", "Academic Plan": "SH001CSC05", "Last Name": "Van der Merwe",
-    "First Name": "Emma", "Decision": "Conditional Offer: Change application from CSC05 to CSC06",
+    "First Name": "Emma", "Decision": "Conditional Offer: Change application from CSC05 to CSC06", "New": true,
   },
   {
     "Campus Id": "NLXGRE005", "Academic Plan": "SH001CSC06", "Last Name": "Nel",
-    "First Name": "Gregory", "Decision": "Deny: Not competitive",
+    "First Name": "Gregory", "Decision": "Deny: Not competitive", "New": true,
   },
   {
     "Campus Id": "KHMTHA002", "Academic Plan": "SH001CSC06", "Last Name": "Khumalo",
-    "First Name": "Thabo", "Decision": "Firm Offer",
+    "First Name": "Thabo", "Decision": "Firm Offer", "New": true,
   },
 ];
-
-function stubBackend(rows = EXPORT_ROWS) {
+//  export calls are recorded so tests can check which filters were sent.
+function stubBackend(rows: object[] = EXPORT_ROWS, mismatches: object[] = []) {
   const fetchMock = vi.fn(async (url: string) => {
     const body = url.endsWith("/programs/")
       ? [{ id: 1, name: "CS Honours", code: "CSC3003S" }]
       : url.includes("/decisions/export/1/preview")
       ? rows
+      : url.includes("/decisions/mismatches/1")
+      ? mismatches
+      : url.includes("/decisions/export/1")
+      ? { exported_count: 1, file_path: "x", message: "ok" }
       : null;
     return new Response(JSON.stringify(body), {
       status: body === null ? 404 : 200,
@@ -185,6 +189,81 @@ describe("Decisions page", () => {
     renderAs("committee_member");
     await screen.findByText("NKSMZW005");
     expect(screen.queryByText("Generate Decision Export")).not.toBeInTheDocument();
+  });
+});
+
+describe("Decisions page: new decisions, export per stage, faculty mismatches", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    setToken("jwt");
+    setStoredRole("admin");
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const MIXED = [
+    { ...EXPORT_ROWS[0], "New": true },
+    { ...EXPORT_ROWS[3], "New": false },  // already sent to the faculty
+  ];
+
+  it("shows only new decisions by default, and all of them when unticked", async () => {
+    stubBackend(MIXED);
+    renderAs("admin");
+    await screen.findByText("NKSMZW005");
+    expect(screen.queryByText("KHMTHA002")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText(/Only new decisions/));
+
+    expect(await screen.findByText("KHMTHA002")).toBeInTheDocument();
+  });
+
+  it("explains when nothing is new since the last export", async () => {
+    stubBackend([{ ...EXPORT_ROWS[3], "New": false }]);
+    renderAs("admin");
+    expect(await screen.findByText(/No new decisions since the last export/)).toBeInTheDocument();
+  });
+
+  it("sends the page's filters with the export", async () => {
+    const fetchMock = stubBackend();
+    renderAs("admin");
+    await screen.findByText("NKSMZW005");
+
+    fireEvent.click(screen.getAllByText("Firm Offer").find((el) => el.tagName === "BUTTON")!);
+    fireEvent.change(screen.getByDisplayValue("All academic plans"), { target: { value: "SH001CSC06" } });
+    fireEvent.click(screen.getByText("Generate Decision Export"));
+
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(([u, init]) => (init as RequestInit)?.method === "POST")).toBe(true);
+    });
+    const [url] = fetchMock.mock.calls.find(([, init]) => (init as RequestInit)?.method === "POST")!;
+    const params = new URL(String(url), "http://x").searchParams;
+    expect(params.get("only_new")).toBe("true");
+    expect(params.getAll("decision")).toEqual(["Firm Offer"]);
+    expect(params.get("academic_plan")).toBe("SH001CSC06");
+  });
+
+  it("lists disagreements with the faculty's records", async () => {
+    stubBackend(EXPORT_ROWS, [{
+      "Campus Id": "WDRAWN001", "Last Name": "Gone", "First Name": "Wendy",
+      "Decision": "Firm Offer", "ASR Program Action": "WAPP", "ASR Program Status": "CN",
+      "Issue": "Withdrawn or cancelled in faculty records",
+    }]);
+    renderAs("admin");
+
+    fireEvent.click(await screen.findByText(/1 applicant disagrees/));
+
+    expect(screen.getByText("WDRAWN001")).toBeInTheDocument();
+    expect(screen.getByText("Withdrawn or cancelled in faculty records")).toBeInTheDocument();
+    expect(screen.getByText("WAPP / CN")).toBeInTheDocument();
+  });
+
+  it("shows no mismatch panel when everything agrees", async () => {
+    stubBackend();
+    renderAs("admin");
+    await screen.findByText("NKSMZW005");
+    expect(screen.queryByText(/disagree with the faculty/)).not.toBeInTheDocument();
   });
 });
 

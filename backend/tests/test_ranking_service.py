@@ -23,14 +23,14 @@ from app.services import ranking_service, criteria_service
 
 def test_average_above_accept_threshold_classifies_accept(
     db, program, admin_user, make_applicant, make_mark
-):
+, make_uct_marks):
     criteria = criteria_service.create_criteria(
         db, program_id=program.id, source=ApplicantPathway.CSC05,
         threshold_accept=75.0, threshold_reject=60.0,
         weighting_rules=None, created_by=admin_user.id,
     )
     applicant = make_applicant("RANK001", source=ApplicantPathway.CSC05)
-    make_mark(applicant, 80.0)
+    make_uct_marks(applicant, 80.0)
 
     result = ranking_service.classify_applicant(db, applicant.id, program.id, criteria=criteria)
 
@@ -39,7 +39,7 @@ def test_average_above_accept_threshold_classifies_accept(
 
 def test_average_at_exactly_accept_threshold_classifies_accept(
     db, program, admin_user, make_applicant, make_mark
-):
+, make_uct_marks):
     """Boundary case: >= accept, not strictly greater — exactly on the line counts."""
     criteria = criteria_service.create_criteria(
         db, program_id=program.id, source=ApplicantPathway.CSC05,
@@ -47,28 +47,28 @@ def test_average_at_exactly_accept_threshold_classifies_accept(
         weighting_rules=None, created_by=admin_user.id,
     )
     applicant = make_applicant("RANK002", source=ApplicantPathway.CSC05)
-    make_mark(applicant, 75.0)
+    make_uct_marks(applicant, 75.0)
 
     assert ranking_service.classify_applicant(db, applicant.id, program.id, criteria=criteria) == "accept"
 
 
 def test_average_below_reject_threshold_classifies_reject(
     db, program, admin_user, make_applicant, make_mark
-):
+, make_uct_marks):
     criteria = criteria_service.create_criteria(
         db, program_id=program.id, source=ApplicantPathway.CSC05,
         threshold_accept=75.0, threshold_reject=60.0,
         weighting_rules=None, created_by=admin_user.id,
     )
     applicant = make_applicant("RANK003", source=ApplicantPathway.CSC05)
-    make_mark(applicant, 45.0)
+    make_uct_marks(applicant, 45.0)
 
     assert ranking_service.classify_applicant(db, applicant.id, program.id, criteria=criteria) == "reject"
 
 
 def test_average_at_exactly_reject_threshold_classifies_reject(
     db, program, admin_user, make_applicant, make_mark
-):
+, make_uct_marks):
     """Boundary case: <= reject, exactly on the line counts as reject, not borderline."""
     criteria = criteria_service.create_criteria(
         db, program_id=program.id, source=ApplicantPathway.CSC05,
@@ -76,14 +76,14 @@ def test_average_at_exactly_reject_threshold_classifies_reject(
         weighting_rules=None, created_by=admin_user.id,
     )
     applicant = make_applicant("RANK004", source=ApplicantPathway.CSC05)
-    make_mark(applicant, 60.0)
+    make_uct_marks(applicant, 60.0)
 
     assert ranking_service.classify_applicant(db, applicant.id, program.id, criteria=criteria) == "reject"
 
 
 def test_average_between_thresholds_classifies_borderline(
     db, program, admin_user, make_applicant, make_mark
-):
+, make_uct_marks):
     """The whole reason committee review exists — the gap between the two thresholds."""
     criteria = criteria_service.create_criteria(
         db, program_id=program.id, source=ApplicantPathway.CSC05,
@@ -91,7 +91,7 @@ def test_average_between_thresholds_classifies_borderline(
         weighting_rules=None, created_by=admin_user.id,
     )
     applicant = make_applicant("RANK005", source=ApplicantPathway.CSC05)
-    make_mark(applicant, 67.0)
+    make_uct_marks(applicant, 67.0)
 
     assert ranking_service.classify_applicant(db, applicant.id, program.id, criteria=criteria) == "borderline"
 
@@ -218,7 +218,7 @@ def test_no_criteria_argument_looks_up_by_applicants_own_pathway(
 
 def test_rank_applicants_orders_by_average_descending(
     db, program, admin_user, make_applicant, make_mark
-):
+, make_uct_marks):
     criteria_service.create_criteria(
         db, program_id=program.id, source=ApplicantPathway.CSC05,
         threshold_accept=75.0, threshold_reject=60.0,
@@ -227,9 +227,9 @@ def test_rank_applicants_orders_by_average_descending(
     a1 = make_applicant("RANK011", source=ApplicantPathway.CSC05)
     a2 = make_applicant("RANK012", source=ApplicantPathway.CSC05)
     a3 = make_applicant("RANK013", source=ApplicantPathway.CSC05)
-    make_mark(a1, 50.0)
-    make_mark(a2, 90.0)
-    make_mark(a3, 70.0)
+    make_uct_marks(a1, 50.0)
+    make_uct_marks(a2, 90.0)
+    make_uct_marks(a3, 70.0)
 
     ranked = ranking_service.rank_applicants(db, program.id, [a1.id, a2.id, a3.id])
 
@@ -261,7 +261,7 @@ def test_rank_applicants_sorts_no_marks_last_regardless_of_direction(
 
 def test_rank_applicants_uses_each_applicants_own_pathway_criteria(
     db, program, admin_user, make_applicant, make_mark
-):
+, make_uct_marks):
     """
     The scenario rank_applicants was specifically restructured for during
     Change B (see MANUAL_TESTING_LOG.md Test 16): a mixed CSC05/CSC06 cohort
@@ -280,8 +280,8 @@ def test_rank_applicants_uses_each_applicants_own_pathway_criteria(
     )
     csc05_applicant = make_applicant("RANK016", source=ApplicantPathway.CSC05)
     csc06_applicant = make_applicant("RANK017", source=ApplicantPathway.CSC06)
-    make_mark(csc05_applicant, 60.0)  # rejects under CSC05's strict rules
-    make_mark(csc06_applicant, 60.0)  # SAME average, accepts under CSC06's lenient rules
+    make_uct_marks(csc05_applicant, 60.0)  # rejects under CSC05's strict rules
+    make_uct_marks(csc06_applicant, 60.0)  # SAME average, accepts under CSC06's lenient rules
 
     ranked = ranking_service.rank_applicants(
         db, program.id, [csc05_applicant.id, csc06_applicant.id],

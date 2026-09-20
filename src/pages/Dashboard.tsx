@@ -80,7 +80,7 @@ function Dashboard({ role }: DashboardProps) {
     return (
       <div className="dashboard-card">
         <p className="dashboard-label">{label}</p>
-        <p className="dashboard-value">{value !== null ? value : "—"}</p>
+        <p className="dashboard-value">{value !== null ? value : "-"}</p>
       </div>
     );
   }
@@ -96,7 +96,7 @@ function Dashboard({ role }: DashboardProps) {
           {loading
             ? "Loading statistics..."
             : programName
-            ? `Overview of current admissions — ${programName}`
+            ? `Overview of current admissions - ${programName}`
             : "Overview of current admissions"}
         </p>
 
@@ -108,8 +108,7 @@ function Dashboard({ role }: DashboardProps) {
           <StatCard label="Internal (CSC05)" value={stats?.internal ?? null} />
           <StatCard label="External (CSC06)" value={stats?.external ?? null} />
 
-          <StatCard label="Applied" value={stats?.applied ?? null} />
-          <StatCard label="Reviewed" value={stats?.reviewed ?? null} />
+          <StatCard label="Reviewed(Committee only)" value={stats?.reviewed ?? null} />
          
           <StatCard label="Under Committee Review" value={stats?.under_review ?? null} />
           <StatCard label="Conditional Offers" value={stats?.conditional_offers ?? null} />

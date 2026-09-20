@@ -4,7 +4,8 @@ import { describe, it, expect, vi } from "vitest";
 
 import Applicants from "./Applicants";
 
-vi.mock("../api/client", () => ({
+vi.mock("../api/client", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../api/client")>()),
     apiFetch: vi.fn()
 }));
 
@@ -44,9 +45,10 @@ describe("Applicants page", () => {
             </MemoryRouter>
         );
 
+        // "Loading" shows in both the subtitle and the table while waiting
         expect(
-            screen.getByText(/loading/i)
-        ).toBeInTheDocument();
+            screen.getAllByText(/loading/i).length
+        ).toBeGreaterThan(0);
 
         await waitFor(() => {
             expect(

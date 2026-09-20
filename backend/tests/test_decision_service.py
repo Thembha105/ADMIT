@@ -29,7 +29,7 @@ from app.services import decision_service
 
 
 @pytest.fixture
-def ranked_cohort(db, program, admin_user, make_applicant, make_application, make_mark):
+def ranked_cohort(db, program, admin_user, make_applicant, make_application, make_mark, make_uct_marks):
     """
     A small cohort (5 applicants) with marks, one recorded decision, and
     one applicant with no application at all — exercises every branch
@@ -39,15 +39,15 @@ def ranked_cohort(db, program, admin_user, make_applicant, make_application, mak
     for i in range(5):
         applicant = make_applicant(f"RANKDEC{i:03d}", source=ApplicantPathway.CSC05)
         application = make_application(applicant, status=ApplicationStatus.APPLIED)
-        make_mark(applicant, 60.0 + i * 5, status=MarkStatus.VERIFIED)
+        make_uct_marks(applicant, 60.0 + i * 5, status=MarkStatus.VERIFIED)
         applicants.append((applicant, application))
 
-    # Give exactly one applicant a recorded decision, so decision_reason
-    # is exercised for both the "has one" and "has none" cases.
+    # Give exactly one applicant a recorded decision, so the ranked list
+    # covers both the "has one" and "has none" cases.
     decided_applicant, decided_application = applicants[0]
     decision_service.record_decision(
         db, decided_application.id, DecisionStatus.ACCEPTED,
-        "automated", "ranked #1, strong average", None, admin_user.id,
+        "automated", None, admin_user.id,
     )
 
     return applicants
@@ -72,20 +72,8 @@ def test_includes_name_average_and_rank(db, program, ranked_cohort):
     assert isinstance(entry["rank"], int)
 
 
-def test_decision_reason_present_for_applicant_with_a_decision(db, program, ranked_cohort):
-    applicant, _ = ranked_cohort[0]  # the one record_decision was called for
-    results = decision_service.get_ranked_applicants_for_decision(db, program.id)
-
-    entry = next(r for r in results if r["applicant_id"] == applicant.id)
-    assert entry["decision_reason"] == "ranked #1, strong average"
-
-
-def test_decision_reason_none_for_applicant_without_a_decision(db, program, ranked_cohort):
-    applicant, _ = ranked_cohort[1]  # never had record_decision called
-    results = decision_service.get_ranked_applicants_for_decision(db, program.id)
-
-    entry = next(r for r in results if r["applicant_id"] == applicant.id)
-    assert entry["decision_reason"] is None
+# CHANGED: the two decision_reason tests were removed along with the
+# decision_reason column — the ranked list no longer carries it.
 
 
 def test_empty_program_returns_empty_list_not_error(db, program):
@@ -151,11 +139,12 @@ def test_record_decision_logs_the_status_change(db, admin_user, make_applicant, 
 
     decision_service.record_decision(
         db, application.id, DecisionStatus.ACCEPTED,
-        "automated", "strong average", None, admin_user.id,
+        "automated", None, admin_user.id,
     )
 
+    # decision_status is stored as ASR wording, so the audit log holds it as-is
     logs = db.query(AuditLog).filter_by(table_name="AdmissionDecision").all()
-    assert any(l.field_changed == "create" and l.new_value == "DecisionStatus.ACCEPTED" for l in logs)
+    assert any(l.field_changed == "create" and l.new_value == "Firm Offer" for l in logs)
 
 
 def test_export_to_asr_marks_decisions_exported(
@@ -166,7 +155,7 @@ def test_export_to_asr_marks_decisions_exported(
     applicant = make_applicant("EXPORT001")
     application = make_application(applicant)
     decision_service.record_decision(
-        db, application.id, DecisionStatus.ACCEPTED, "automated", "test", None, admin_user.id,
+        db, application.id, DecisionStatus.ACCEPTED, "automated", None, admin_user.id,
     )
 
     result = decision_service.export_to_asr(db, program.id, admin_user.id)

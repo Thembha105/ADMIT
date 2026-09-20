@@ -66,9 +66,9 @@ def get_decision_history(
     Useful for audit trail: if marks changed, there's a new decision record.
     
     Example scenario:
-    - Aug 1: Decision 1 (pending more marks — status="under_review")
-    - Aug 15: Decision 2 (marks arrived, avg=75.67 — status="Firm Offer")
-    - Sept 1: Decision 3 (criteria changed, re-evaluated — status="Deny: Not competitive")
+    - Aug 1: Decision 1 (pending more marks - status="under_review")
+    - Aug 15: Decision 2 (marks arrived, avg=75.67 - status="Firm Offer")
+    - Sept 1: Decision 3 (criteria changed, re-evaluated - status="Deny: Not competitive")
     
     Returns list sorted by decision_date (oldest first).
     """
@@ -145,7 +145,7 @@ def create_decision(
     """
     try:
         # REMOVED: the manual audit_service.log_change() call that used to
-        # follow this — decision_service.create_decision() (aliased from
+        # follow this - decision_service.create_decision() (aliased from
         # record_decision) already logs the creation internally. Calling
         # log_change() again here wrote a second row for the same event.
         decision = decision_service.create_decision(
@@ -173,6 +173,9 @@ def create_decision(
 @router.post("/export/{program_id}")
 def export_decisions(
     program_id: int,
+    only_new: bool = Query(False),
+    decision: list[str] | None = Query(None),
+    academic_plan: str | None = Query(None),
     db: Session = Depends(get_db),
     current_user=Depends(require_permission("export_decisions")),
 ):
@@ -199,12 +202,21 @@ def export_decisions(
     - All decisions marked with exported_at timestamp
     - Audit log entries created for each decision export
     - File written to disk (path configured in settings)
+
+    ADDED - optional filters, so a list can be exported per stage (the
+    Decisions page sends its current filters):
+    - only_new=true      only decisions not yet sent and not already in the ASR
+    - decision=...       only these Decision values (repeat the parameter)
+    - academic_plan=...  only this plan, e.g. SH001CSC05
     """
     try:
         export_result = decision_service.export_to_asr(
             db=db,
             program_id=program_id,
             exported_by=current_user.id,
+            only_new=only_new,
+            decisions=decision or None,
+            academic_plan=academic_plan,
         )
         
         db.commit()
@@ -229,14 +241,14 @@ def download_decision_export(
 ):
     """
     ADDED: streams the Decisions-<program_code>-<date>.xlsx file to the browser
-    as a real download — what the Decisions page's "Download" button calls, as
+    as a real download - what the Decisions page's "Download" button calls, as
     distinct from POST /export/{program_id} above, which generates the file and
     marks the decisions exported.
 
     Serves the file the export run already wrote to disk when it's there, and
     only rebuilds the workbook when it isn't (e.g. someone hits this endpoint
     without running an export first). Rebuilding every time meant a download
-    repeated the entire export — same queries, same workbook — which is why it
+    repeated the entire export - same queries, same workbook - which is why it
     used to take as long as generating it.
 
     Requires: Admin or Convener role (same as the export above).
@@ -277,7 +289,7 @@ def preview_decision_export(
     current_user=Depends(require_permission("view_all")),
 ):
     """
-    ADDED: exactly the rows the Decisions export writes, in ASR's format —
+    ADDED: exactly the rows the Decisions export writes, in ASR's format -
     what the Decisions page table displays.
 
     The page and the spreadsheet both come from
@@ -307,9 +319,43 @@ def preview_decision_export(
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Preview failed: {str(e)}")
 
-    # decision_id is an internal key used to mark exported decisions — not
+    # decision_id is an internal key used to mark exported decisions - not
     # something the page needs.
     return [{k: v for k, v in row.items() if k != "decision_id"} for row in rows]
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# READ - Where this system and the faculty's records (ASR) disagree
+# ════════════════════════════════════════════════════════════════════════════
+
+@router.get("/mismatches/{program_id}")
+def get_asr_mismatches(
+    program_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(require_permission("view_all")),
+):
+    """
+    ADDED: every application whose decision here disagrees with the faculty's
+    own record from the latest ASR import - e.g. an offer made here but the
+    ASR shows the applicant withdrew, or a decision sent to the faculty that
+    the ASR still shows as unprocessed.
+
+    [
+      {
+        "Campus Id": "NKSMZW005", "Academic Plan": "SH001CSC05",
+        "Last Name": "Nkosi", "First Name": "Mzwandile",
+        "Decision": "Firm Offer",
+        "ASR Program Action": "WAPP", "ASR Program Status": "CN",
+        "Issue": "Withdrawn or cancelled in faculty records"
+      }
+    ]
+    """
+    from app.services import application_service
+
+    try:
+        return application_service.find_asr_mismatches(db, program_id)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Mismatch check failed: {str(e)}")
 
 
 # ════════════════════════════════════════════════════════════════════════════

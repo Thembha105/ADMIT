@@ -1166,3 +1166,86 @@ body {
     opacity: 0.5;
     cursor: not-allowed;
 }
+
+
+/* ── ADDED: Marks page ─────────────────────────────────────────── */
+.mark-input {
+    width: 72px;
+    padding: 6px 8px;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    font-size: 14px;
+}
+
+.mark-input:focus {
+    outline: none;
+    border-color: #1B2A4A;
+}
+
+.mark-status,
+.mark-institution {
+    font-size: 12px;
+    color: #64748b;
+    margin-top: 2px;
+}
+
+.mark-saved {
+    font-size: 12px;
+    color: #15803d;
+    margin-top: 4px;
+}
+
+.link-button {
+    background: none;
+    border: none;
+    padding: 0;
+    color: #1B2A4A;
+    font-weight: 600;
+    cursor: pointer;
+    text-decoration: underline;
+}
+
+/* ── ADDED: faculty-record (ASR) mismatches and new decisions ──── */
+.asr-mismatch-panel {
+    border: 1px solid #f59e0b;
+    background-color: #fffbeb;
+    border-radius: 10px;
+    padding: 14px 18px;
+    margin-bottom: 18px;
+}
+
+.asr-mismatch-toggle {
+    background: none;
+    border: none;
+    padding: 0;
+    font-size: 15px;
+    font-weight: 600;
+    color: #92400e;
+    cursor: pointer;
+}
+
+.asr-mismatch-panel table {
+    margin-top: 12px;
+}
+
+.asr-warning {
+    color: #92400e;
+    font-weight: 600;
+}
+
+.new-tag {
+    display: inline-block;
+    margin-left: 8px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background-color: #dbeafe;
+    color: #1e40af;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.export-hint {
+    font-size: 13px;
+    color: #64748b;
+    margin-top: 6px;
+}

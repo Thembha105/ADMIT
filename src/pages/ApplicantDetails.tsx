@@ -3,10 +3,9 @@ import {useParams, useNavigate} from "react-router-dom";
 import "../index.css";
 import Sidebar from "../components/Sidebar";
 import type { Role } from "../types";
-import { canVote } from "../types";
+import { canVote, canEnterMarks } from "../types";
 import { apiFetch, ApiError } from "../api/client";
 
-//Applicant detail fields
 interface ApplicantFull {
     id: number;
     student_number: string;
@@ -24,6 +23,10 @@ interface ApplicantListRow {
     student_number: string;
     application_id: number | null;
     application_status: string | null;
+    asr_program_action?: string | null;
+    asr_program_status?: string | null;
+    asr_program_reason?: string | null;
+    asr_mismatch?: string | null;
     average: number | null;
 }
 
@@ -55,23 +58,19 @@ interface VotesResponse {
 }
 
 // GET /api/decisions/application/{application_id}
-// decision_status is stored in ASR's own words, e.g. "Conditional Offer".
 interface DecisionRow {
     decision_status: string;
     decision_type: string | null;
     decision_date: string;
 }
-
 interface Program {
     id: number;
 }
-
 interface ApplicantDetailsProps {
   role: Role;
 }
 
-// The convener's decision options, written exactly as ASR expects them.
-// The selected text is what gets saved as decision_status and exported.
+// The convener's decision options on dropdown
 const CONVENER_DECISIONS = [
     "Firm Offer",
     "Conditional Offer",
@@ -80,8 +79,7 @@ const CONVENER_DECISIONS = [
     "Deny: requirements not met (duplicate application for CS)",
 ];
 
-// Mirrors ranking_service.classify_applicant's own logic exactly,
-//  so page doesnt disagree with what backend computes
+// Mirrors ranking_service.classify_applicant's own logic exactly so page doesnt disagree with what backend computes
 function classify(
   average: number | null,
   criteria: CriteriaRow | null
@@ -146,7 +144,7 @@ function ApplicantDetails({ role }: ApplicantDetailsProps) {
 
             setMarks(await apiFetch<MarkRow[]>(`/marks/applicant/${row.id}`));
 
-            // Criteria may not exist yet for this pathway — a normal state, not an error
+            // Criteria may not exist yet for this pathway so a normal state, not an error
             try {
                 setCriteria(await apiFetch<CriteriaRow>(`/criteria/${programId}/${full.source}`));
             } catch {
@@ -158,7 +156,7 @@ function ApplicantDetails({ role }: ApplicantDetailsProps) {
                     `/committee-votes/application/${row.application_id}`
                 ));
 
-                // No decision recorded yet — a normal state, not an error
+                // No decision recorded yet so also a normal state, not an error
                 try {
                     setDecision(await apiFetch<DecisionRow>(`/decisions/application/${row.application_id}`));
                 } catch {
@@ -176,10 +174,9 @@ function ApplicantDetails({ role }: ApplicantDetailsProps) {
 
     useEffect(() => {
         loadAll();
-        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [campusID]);
 
-    //Save the convener's decision — stored exactly as written, e.g. "Conditional Offer"
+    //Save the convener's decision which is stored exactly as written, e.g. "Conditional Offer"
     async function handleConvenerDecision(newDecision: string) {
         if (!listRow?.application_id || newDecision === "") return;
         setSaving(true);
@@ -245,7 +242,7 @@ function ApplicantDetails({ role }: ApplicantDetailsProps) {
 
     const classification = classify(listRow.average, criteria);
 
-    //Committee results — only final once the committee's decision is recorded
+    //Committee results which only final once the committee's decision is recorded
     let committeeResults = "Pending";
     if (decision?.decision_type === "committee_vote") {
         if (decision.decision_status.startsWith("Deny")) {
@@ -256,8 +253,8 @@ function ApplicantDetails({ role }: ApplicantDetailsProps) {
         }
     }
 
-    // Only a borderline classification needs committee review — and only while
-    // no final decision has been recorded. "Under Review" is not final.
+    /* Only a borderline classification needs committee review  and only while
+     no final decision has been recorded. "Under Review" is not final.*/
     const votingIsClosed = decision !== null && decision.decision_status !== "Under Review";
     const showVoteInput =
         userCanVote &&
@@ -267,7 +264,7 @@ function ApplicantDetails({ role }: ApplicantDetailsProps) {
 
     const committeeHasDecided = decision?.decision_type === "committee_vote";
 
-    const average = listRow.average !== null ? `${listRow.average}%` : "No verified marks yet";
+    const average = listRow.average !== null ? `${listRow.average}%` : "Not enough verified marks yet";
 
     return (
         <div className="app">
@@ -348,12 +345,38 @@ function ApplicantDetails({ role }: ApplicantDetailsProps) {
                                 {listRow.application_status?.replace(/_/g, " ") ?? "—"}
                             </span>
 
+                            <span className="info-label">
+                                    Faculty record (ASR):
+                                </span>
+
+                            <span className="info-value">
+                                {[listRow.asr_program_action, listRow.asr_program_status, listRow.asr_program_reason]
+                                    .filter(Boolean)
+                                    .join(" / ") || "—"}
+                            </span>
+
                         </div>
+
+                        {listRow.asr_mismatch && (
+                            <p className="asr-warning">⚠ {listRow.asr_mismatch}</p>
+                        )}
                     </div>
                     {/*Marks */}
                     <div className="details-card">
 
                             <h2>Academic results</h2>
+
+                            {canEnterMarks(role) && (
+                                <p>
+                                    <button
+                                        type="button"
+                                        className="link-button"
+                                        onClick={() => navigate(`/marks?q=${applicant.student_number}`)}
+                                    >
+                                        Enter or edit marks
+                                    </button>
+                                </p>
+                            )}
 
                                 <div className="information-grid">
                                 {marks.map((m) => (
@@ -412,21 +435,21 @@ function ApplicantDetails({ role }: ApplicantDetailsProps) {
 
                             {/* Why this applicant does or doesn't need committee review */}
                             {classification === "no_criteria" && (
-                                <p>No admission criteria set yet for this pathway — nothing to classify against.</p>
+                                <p>No admission criteria set yet for this pathway - nothing to classify against.</p>
                             )}
                             {classification === "no_verified_marks" && (
-                                <p>This applicant has no verified marks yet, so cannot be classified.</p>
+                                <p>This applicant doesn't have enough verified marks yet to be classified (UCT applicants need at least 3 of the 4 CS courses).</p>
                             )}
                             {(classification === "accept" || classification === "reject") && (
                                 <p>
                                     Average of {listRow.average}% is {classification === "accept" ? "above" : "at or below"}{" "}
-                                    the {classification} threshold — automatically{" "}
+                                    the {classification} threshold - automatically{" "}
                                     <strong>{classification}ed</strong>. No committee review required.
                                 </p>
                             )}
                             {classification === "borderline" && (
                                 <p>
-                                    Average of {listRow.average}% falls between the reject and accept thresholds —
+                                    Average of {listRow.average}% falls between the reject and accept thresholds -
                                     committee review required.
                                 </p>
                             )}
@@ -434,7 +457,7 @@ function ApplicantDetails({ role }: ApplicantDetailsProps) {
                                 <p>
                                     <strong>
                                         {decision?.decision_type === "convener_decision"
-                                            ? "The convener has already decided this application — no further voting is needed."
+                                            ? "The convener has already decided this application - no further voting is needed."
                                             : "A final decision has already been recorded for this application."}
                                     </strong>
                                 </p>

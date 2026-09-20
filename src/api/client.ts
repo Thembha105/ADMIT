@@ -1,5 +1,4 @@
 // src/api/client.ts
-//
 // Single point of contact between the frontend and the FastAPI backend.
 // Every API call in the app should go through `apiFetch()` (or the small
 // helpers below it), not raw fetch() calls scattered in components.
@@ -7,24 +6,16 @@
 const API_BASE_URL =
   import.meta.env.VITE_API_URL || "http://localhost:8000/api";
 
-// ── Token storage ────────────────────────────────────────────────
-// Matches the team's agreed approach: JWT kept in localStorage.
+// Token storage
 
 const TOKEN_KEY = "admit_token";
 
-// ADDED: the signed-in user's role, stored next to the token.
-//
-// The role used to live ONLY in App's React state, which caused two opposite
-// bugs at once: a page refresh wiped it and bounced an authenticated user back
-// to the login screen, while a logout left it set so the app still believed
-// someone was signed in. Keeping it beside the token means both survive a
-// refresh and both are cleared by the same call.
-//
-// This is display/routing convenience only. It is NOT a security boundary —
-// anyone can edit localStorage. Every endpoint re-derives the real role from
-// the JWT server-side (dependencies.get_current_user -> require_permission),
-// so tampering with this value changes what the UI offers, never what the API
-// allows.
+
+/* This is display/routing convenience only. It is NOT a security boundary -
+ anyone can edit localStorage. Every endpoint re-derives the real role from
+ the JWT server-side (dependencies.get_current_user -> require_permission),
+ so tampering with this value changes what the UI offers, never what the API
+ allows. */
 const ROLE_KEY = "admit_role";
 
 export function getToken(): string | null {
@@ -44,9 +35,6 @@ export function setStoredRole(role: string): void {
 }
 
 export function clearToken(): void {
-  // CHANGED: clears the role too. Every path that drops the token — logout,
-  // and the 401 handler below — must drop the role with it, or the app is
-  // left in the contradictory state of "no credentials, but still signed in".
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(ROLE_KEY);
 }
@@ -54,12 +42,6 @@ export function clearToken(): void {
 export function isLoggedIn(): boolean {
   return getToken() !== null;
 }
-
-// ── Core request helper ─────────────────────────────────────────
-//
-// Every backend error response is expected to look like FastAPI's default
-// shape: { "detail": "some message" }. If the backend ever returns
-// something else, the raw response body is used as the error message.
 
 export class ApiError extends Error {
   status: number;
@@ -73,8 +55,7 @@ export class ApiError extends Error {
 interface RequestOptions {
   method?: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
   body?: unknown;
-  // Set true only for the login endpoint — it's the one request that
-  // must NOT attach an existing token (there isn't one yet).
+  // Set true only for the login endpoint 
   skipAuth?: boolean;
 }
 
@@ -101,9 +82,9 @@ export async function apiFetch<T>(
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
 
-  // 401 means the token is missing/expired/invalid — clear it so the
-  // rest of the app doesn't keep sending a dead token, and let the
-  // caller (usually a route guard) redirect to /login.
+  /* 401 means the token is missing/expired/invalid  clear it so the
+     rest of the app doesn't keep sending a dead token, and let the
+   caller (usually a route guard) redirect to /login.*/
   if (response.status === 401) {
     clearToken();
   }
@@ -114,7 +95,7 @@ export async function apiFetch<T>(
       const errorBody = await response.json();
       message = errorBody.detail || message;
     } catch {
-      // response wasn't JSON — fall back to the generic message above
+      // response wasn't JSON so fall back to the generic message above
     }
     throw new ApiError(response.status, message);
   }
@@ -124,11 +105,10 @@ export async function apiFetch<T>(
   return text ? (JSON.parse(text) as T) : (undefined as T);
 }
 
-// ── File upload helper (multipart, e.g. ASR import) ────────────────
-//
-// Separate from apiFetch because file uploads need FormData, not JSON,
-// and must NOT set a Content-Type header manually — the browser sets
-// the correct multipart boundary automatically.
+
+/* Separate from apiFetch because file uploads need FormData, not JSON,
+ and must NOT set a Content-Type header manually - the browser sets
+ the correct multipart boundary automatically.*/
 
 export async function apiUpload<T>(
   path: string,
@@ -167,33 +147,19 @@ export async function apiUpload<T>(
 
   return response.json() as Promise<T>;
 }
+/* Separate from apiFetch because a download's response body is binary
+ (an .xlsx file), not JSON, apiFetch always tries to JSON.parse the body,
+ which would throw on a real file. Returns the raw Blob plus whatever
+filename the backend suggested via Content-Disposition, so the caller can
+trigger a real browser "Save As" for it.*/
 
-// ── File download helper (e.g. the Decisions .xlsx export) ────────
-//
-// Separate from apiFetch because a download's response body is binary
-// (an .xlsx file), not JSON — apiFetch always tries to JSON.parse the body,
-// which would throw on a real file. Returns the raw Blob plus whatever
-// filename the backend suggested via Content-Disposition, so the caller can
-// trigger a real browser "Save As" for it.
-
-// ADDED: reads the filename out of a Content-Disposition header.
-//
-// The old one-line regex stopped at the first space, and the Decisions export
-// is now named the way ASR names it — "Decisions - 2026-09-19.xlsx". Worse,
-// for any name containing a space the backend (Starlette's FileResponse)
-// sends the RFC 5987 form instead of a quoted one:
-//
-//   attachment; filename*=utf-8''Decisions%20-%202026-09-19.xlsx
-//
-// which the old regex turned into "*=utf-8''Decisions%20-%202026-09-19.xlsx".
-// The encoded form is preferred when present, then a quoted name, then a bare one.
 export function parseContentDispositionFilename(header: string): string | null {
   const encoded = header.match(/filename\*\s*=\s*(?:[\w-]+)''([^;]+)/i);
   if (encoded) {
     try {
       return decodeURIComponent(encoded[1].trim());
     } catch {
-      // Malformed percent-encoding — fall through to the plain forms.
+      // Malformed percent-encoding - fall through to the plain forms.
     }
   }
 
@@ -230,7 +196,7 @@ export async function apiDownload(
       const errorBody = await response.json();
       message = errorBody.detail || message;
     } catch {
-      // response wasn't JSON — fall back to the generic message above
+      // response wasn't JSON - fall back to the generic message above
     }
     throw new ApiError(response.status, message);
   }
@@ -242,10 +208,8 @@ export async function apiDownload(
   return { blob, filename };
 }
 
-// ── Auth-specific helpers ───────────────────────────────────────
-//
-// These match the shapes of LoginRequest / TokenResponse in
-// backend/app/schemas/user.py — keep in sync if those change.
+// -------------- Auth-specific helpers
+// These match the shapes of LoginRequest / TokenResponse in backend/app/schemas/user.py- keep in sync if those change.
 
 export interface LoginRequest {
   username: string;
@@ -268,12 +232,12 @@ export async function login(
     skipAuth: true,
   });
   setToken(result.access_token);
-  // ADDED: persist the role so a refresh doesn't drop the user back to login.
+  // persist the role so a refresh doesn't drop the user back to login.
   setStoredRole(result.role);
   return result;
 }
 
 export function logout(): void {
-  // clearToken() removes the role as well — see its comment above.
+  // clearToken() removes the role as well see its comment above.
   clearToken();
 }

@@ -47,13 +47,11 @@ def test_csc06_detected_from_academic_plan():
     assert parsed[0]["source"] == ApplicantPathway.CSC06
 
 
-def test_missing_academic_plan_defaults_to_csc05():
+def test_missing_academic_plan_is_flagged_not_defaulted():
     """
-    Documents real, existing behaviour rather than asserting it's ideal —
-    see MANUAL_TESTING_LOG.md's note that a blank/malformed Academic Plan
-    silently defaults to CSC05 rather than being flagged. This test exists
-    so that if that default is ever deliberately changed, it fails loudly
-    here rather than being an unnoticed behaviour shift.
+    CHANGED (deliberately): a blank Academic Plan used to silently default to
+    CSC05. There's no way to know the pathway, so the row is now reported as
+    invalid instead of guessed.
     """
     rows = [{
         "Campus Id": "TESTAPP003", "First Name": "Carol", "Last Name": "Lee",
@@ -61,7 +59,25 @@ def test_missing_academic_plan_defaults_to_csc05():
     }]
     parsed, invalid = import_service._parse_asr_sheet(rows)
 
-    assert parsed[0]["source"] == ApplicantPathway.CSC05
+    assert parsed == []
+    assert len(invalid) == 1
+
+
+def test_other_programmes_are_ignored_not_invalid():
+    """
+    ADDED: the ASR covers every postgraduate applicant in the faculty. Rows
+    for other programmes are left out entirely and aren't counted as errors.
+    """
+    rows = [
+        {"Campus Id": "CSAPP001", "First Name": "Ann", "Last Name": "Cs",
+         "Email Address": None, "Academic Plan 1": "SH001CSC05", "Program Action": "APP"},
+        {"Campus Id": "PHYAPP001", "First Name": "Ben", "Last Name": "Phy",
+         "Email Address": None, "Academic Plan 1": "SH004PHY01", "Program Action": "APP"},
+    ]
+    parsed, invalid = import_service._parse_asr_sheet(rows)
+
+    assert [p["student_number"] for p in parsed] == ["CSAPP001"]
+    assert invalid == []
 
 
 def test_row_missing_required_field_is_flagged_not_crashed():

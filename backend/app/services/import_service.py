@@ -82,6 +82,7 @@ class ImportResult:
     marks_created: int = 0
     marks_updated: int = 0
     rows_skipped: int = 0
+    rows_not_cs_honours: int = 0  # ADDED: ASR rows for other programmes, ignored on purpose
     flagged: list[FlaggedRow] = field(default_factory=list)
     sheets_detected: list[str] = field(default_factory=list)  # for the preview screen
     unrecognized_sheets: list[str] = field(default_factory=list)  # sheets we couldn't identify — surfaced, not silently dropped
@@ -129,20 +130,46 @@ def _detect_sheet_type(headers: set[str], sheet_name: str) -> str | None:
 ## PARSERS — each returns a list of clean row dicts, one per sheet row.
 # Malformed individual rows are dropped here and reported, not raised.
 
+# ADDED: the ASR lists every postgraduate applicant in the faculty, across all
+# programmes. Only CS honours rows (Academic Plan contains CSC05 or CSC06,
+# e.g. "SH001CSC05") belong in this system.
+_CS_HONOURS_PLANS = ("CSC05", "CSC06")
+
+
+def _asr_plan(row: dict) -> str:
+    return str(row.get("Academic Plan 1") or "").strip().upper()
+
+
+def _is_other_programme(row: dict) -> bool:
+    """A row with a plan that isn't CS honours — ignored, not an error."""
+    plan = _asr_plan(row)
+    return bool(plan) and not any(code in plan for code in _CS_HONOURS_PLANS)
+
+
 def _parse_asr_sheet(rows: list[dict]) -> tuple[list[dict], list[str]]:
     """
     Parse ASR-shaped rows into applicant + application fields.
  
     One row per (applicant, programme choice) — an applicant who applied to
     both CSC05 and CSC06 will have two rows here with the same Campus Id.
+
+    CHANGED: rows for other programmes are left out (see _is_other_programme;
+    they are counted separately by the caller, not reported as invalid), and
+    a row with a blank Academic Plan is now invalid instead of silently
+    defaulting to CSC05 — there's no way to know which pathway it is.
     """
     parsed, invalid = [], []
     for row in rows:
+        if _is_other_programme(row):
+            continue
         student_number = row.get("Campus Id")
         if not student_number or not row.get("Last Name") or not row.get("First Name"):
             invalid.append(f"Missing required field for row: {row}")
             continue
-        plan = (row.get("Academic Plan 1") or "")
+        plan = _asr_plan(row)
+        if not plan:
+            invalid.append(f"Missing Academic Plan for {student_number}")
+            continue
         source = ApplicantPathway.CSC06 if "CSC06" in plan else ApplicantPathway.CSC05
         parsed.append({
             "student_number": student_number,
@@ -151,6 +178,9 @@ def _parse_asr_sheet(rows: list[dict]) -> tuple[list[dict], list[str]]:
             "email": row.get("Email Address"),
             "source": source,
             "program_action": row.get("Program Action"),
+            "program_status": row.get("Program Status"),  # ADDED: kept for the faculty-record comparison
+            "program_reason": row.get("Program Reason"),  # ADDED: needed to read some actions (e.g. DEIN)
+            "choice": str(row.get("Choice") or "").strip().upper(),  # ADDED: FRST / SCND
         })
     return parsed, invalid
  
@@ -643,9 +673,16 @@ def _import_asr_rows(db, rows: list[dict], program_id: int, imported_by: int,
     """
     parsed, invalid = _parse_asr_sheet(rows)
     result.rows_skipped += len(invalid)
+    result.rows_not_cs_honours += sum(1 for row in rows if _is_other_programme(row))
 
     if not parsed:
         return
+
+    # ADDED: students often apply to both CSC05 and CSC06 (one row each,
+    # "Choice" FRST / SCND). A new applicant's pathway is taken from the
+    # first row seen, so put each student's first-choice row first. Stable
+    # sort — the order is otherwise unchanged.
+    parsed.sort(key=lambda row: 0 if row.get("choice") == "FRST" else 1)
 
     # PHASE 1 — bulk pre-fetch what already exists (unchanged in spirit from
     # the earlier fix, just kept local to this function now).
@@ -736,6 +773,65 @@ def _import_asr_rows(db, rows: list[dict], program_id: int, imported_by: int,
 
     for application in pending_application_audits:
         audit_service.log_change(db, "Application", application.id, "create", None, "applied", imported_by)
+
+    # PHASE 6 — ADDED: record the faculty's own Program Action / Status /
+    # Reason on each application, so application_service.asr_mismatch() can
+    # compare it with this system's decision. A student with a CSC05 and a
+    # CSC06 row shares one application: the row with the most advanced
+    # outcome is kept (accepted on one plan beats denied on the other — see
+    # ASR_STATE_PRIORITY), then the first choice, then the matching pathway.
+    from app.services import application_service
+
+    def _rank(row, applicant):
+        state = application_service.asr_state(
+            row.get("program_action"), row.get("program_status"), row.get("program_reason"),
+        )
+        return (
+            application_service.ASR_STATE_PRIORITY.get(state, 0),
+            row.get("choice") == "FRST",
+            row["source"] == applicant.source,
+        )
+
+    now = datetime.now(timezone.utc)
+    asr_audits: list = []
+    chosen: dict = {}
+    for row in parsed:
+        applicant = applicant_cache.get(row["student_number"])
+        if applicant is None:
+            continue
+        if applicant.id not in chosen or _rank(row, applicant) > _rank(chosen[applicant.id], applicant):
+            chosen[applicant.id] = row
+    for applicant_id, row in chosen.items():
+        application = application_cache.get(applicant_id)
+        if application is None:
+            continue
+        changed = False
+        for field_name, key in (("asr_program_action", "program_action"),
+                                ("asr_program_status", "program_status"),
+                                ("asr_program_reason", "program_reason")):
+            new_value = _clean_asr_code(row.get(key))
+            old_value = getattr(application, field_name)
+            if new_value != old_value:
+                asr_audits.append({
+                    "table_name": "Application", "record_id": application.id,
+                    "field_changed": field_name, "old_value": old_value,
+                    "new_value": new_value, "changed_by": imported_by,
+                })
+                setattr(application, field_name, new_value)
+                changed = True
+        if changed:
+            application.asr_updated_at = now
+    audit_service.log_changes_bulk(db, asr_audits)
+
+
+def _clean_asr_code(value) -> str | None:
+    """ASR codes as trimmed upper-case text; blank means none."""
+    if value is None:
+        return None
+    text = str(value).strip().upper()
+    return text or None
+
+
 def _import_uct_marks_rows(db, rows: list[dict], imported_by: int,
                            result: ImportResult, touched: set) -> None:
     """
@@ -1002,6 +1098,7 @@ def create_import_batch(db, program_id: int, imported_by: int, import_result: Im
         marks_created=import_result.marks_created,
         marks_updated=import_result.marks_updated,
         rows_skipped=import_result.rows_skipped,
+        rows_not_cs_honours=import_result.rows_not_cs_honours,
         flagged_count=len(import_result.flagged),
     )
     db.add(batch)
@@ -1069,6 +1166,13 @@ def preview_import(db, program_id: int, files: list) -> dict:
 
             if invalid:
                 warnings.append(f"{filename}:{sheet_name} — {len(invalid)} invalid row(s) will be skipped")
+            if sheet_type == "asr":
+                other = sum(1 for row in rows if _is_other_programme(row))
+                if other:
+                    warnings.append(
+                        f"{filename}:{sheet_name} — {other} row(s) for other programmes "
+                        f"(not CSC05/CSC06) will be ignored"
+                    )
 
             sheets_preview.append({
                 "filename": filename,

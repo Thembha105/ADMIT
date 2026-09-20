@@ -41,6 +41,11 @@ function Sidebar({ role, active }: SidebarProps) {
                 Applicants
             </NavLink>
 
+            {/* Marks - enter marks directly (admin, convener, committee_member) */}
+            <NavLink to="/marks" className={linkClass("marks")}>
+                Marks
+            </NavLink>
+
             {/* Criteria - all roles can view (convener can edit) */}
             <NavLink to="/criteria" className={linkClass("criteria")}>
                 Criteria
@@ -53,7 +58,6 @@ function Sidebar({ role, active }: SidebarProps) {
                 </NavLink>
             )}
 
-            {/* CHANGED: "convenor" -> "convener", "committee" -> "committee_member" */}
             {/* Decisions - admin, convener, committee_member */}
             {(role === "admin" || role === "convener" || role === "committee_member") && (
                 <NavLink to="/decisions" className={linkClass("decisions")}>
@@ -78,8 +82,8 @@ function Sidebar({ role, active }: SidebarProps) {
                 </div>
             </div>
 
-            {/* Logout — a button, not a link: it performs an action
-                (discarding the session) rather than navigating to a page. */}
+            {/* Logout which is a button, not a link: it performs an action
+                (discarding the session)  */}
             <button
                 type="button"
                 className="sidebar-item logout-btn"

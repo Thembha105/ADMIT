@@ -50,18 +50,11 @@ def get_votes(
         ),
     }
 
-
-# FIXED: this decorator was duplicated, registering the same route twice and
-# producing a "Duplicate Operation ID cast_vote" warning in the OpenAPI schema
-# (and two identical entries in /api/docs).
 @router.post("/application/{application_id}", status_code=status.HTTP_201_CREATED)
 def cast_vote(
     application_id: int,
     vote: CommitteeVoteChoice,
     db: Session = Depends(get_db),
-    # CHANGED: was require_permission("record_decision") — that permission
-    # now belongs only to conveners/admins for direct decisions. Voting has
-    # its own dedicated permission, held by committee_member.
     current_user=Depends(require_permission("cast_vote")),
 ):
     """

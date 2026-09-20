@@ -56,12 +56,6 @@ def create_applicant(
  
  
 def get_applicant(db, applicant_id: int) -> Applicant | None:
-    # FIXED: was `db.get(Application, application_id)` — wrong model
-    # (Application instead of Applicant) and a variable that doesn't exist
-    # in this function's scope at all (application_id vs the real parameter
-    # applicant_id). This slipped in during the SQLAlchemy 2.0 db.get()
-    # cleanup — almost certainly a copy/paste mix-up between this function
-    # and application_service.py's very similarly named get_application().
     return db.get(Applicant, applicant_id)
 
 def search_applicants(
@@ -125,8 +119,6 @@ def update_applicant(db, applicant_id: int, updates: dict, updated_by: int) -> A
 
 def list_applicants_for_program(db, program_id: int) -> list[dict]:
     """
-    ADDED: composite list view backing the Applicants page.
-
     The page needs data spanning four tables — Applicant (identity, pathway),
     Application (lifecycle status), AdmissionDecision (latest decision), and
     Mark (computed average). The existing search_applicants() returns only

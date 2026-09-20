@@ -21,8 +21,6 @@ from app.database import get_db
 from app.dependencies import require_permission
 from app.services import stats_service
 
-# ADDED: matches the pattern already in imports.py — see the except block
-# below for why raw exception text no longer reaches the client.
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/stats", tags=["stats"])

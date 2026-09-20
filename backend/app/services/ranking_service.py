@@ -33,7 +33,7 @@ def classify_applicant(db, applicant_id: int, program_id: int,
     between threshold_reject and threshold_accept (see criteria_service's
     validate_criteria, which is what guarantees this range isn't empty).
 
-    CHANGED: criteria is now passed IN rather than looked up here.
+    Ccriteria = is now passed IN rather than looked up here.
 
     Criteria are per-(programme, pathway), so finding the right row requires
     knowing the applicant's pathway — which this function doesn't have, since
@@ -73,8 +73,6 @@ def classify_applicant(db, applicant_id: int, program_id: int,
 
     average = precomputed_average
     if average == "unset":
-        # CHANGED: respects the pathway's course-inclusion rule. criteria is
-        # already in hand here, so this costs no extra query.
         average = mark_service.calculate_average(
             db, applicant_id,
             included_courses=mark_service.get_included_courses(criteria.weighting_rules),
@@ -101,7 +99,7 @@ def rank_applicants(db, program_id: int, applicant_ids: list[int]) -> list[dict]
     Application.program_id), not ranking's — keeps this function from needing
     to know about Application at all.
 
-    CHANGED: applicants can now be on different pathways with different
+    applicants can now be on different pathways with different
     criteria, so this fetches BOTH criteria rows and every applicant's pathway
     in two bulk queries up front, then hands the right criteria to each
     applicant. Doing it per applicant would be two extra queries per person.
@@ -130,13 +128,6 @@ def rank_applicants(db, program_id: int, applicant_ids: list[int]) -> list[dict]
     criteria_by_pathway = {c.source: c for c in all_criteria}
 
     # Bulk query 3 (one per pathway) — every average.
-    #
-    # CHANGED: was calculate_average() per applicant, which is the one
-    # remaining per-person round-trip in this function. It has to be grouped
-    # by pathway rather than done in a single call, because each pathway can
-    # configure a different course-inclusion list and the average must respect
-    # its own pathway's rule. That makes this one query per pathway (two),
-    # not one per applicant.
     ids_by_pathway: dict = {}
     for applicant_id in applicant_ids:
         ids_by_pathway.setdefault(pathway_by_applicant.get(applicant_id), []).append(applicant_id)
@@ -157,35 +148,15 @@ def rank_applicants(db, program_id: int, applicant_ids: list[int]) -> list[dict]
         criteria = criteria_by_pathway.get(pathway)
         average = averages.get(applicant_id)
 
-        # FIXED: this used to call classify_applicant(..., criteria=None)
-        # every time a pathway had no criteria row yet — a completely
-        # normal state (right after import, before a convener has set
-        # thresholds), not a rare edge case. classify_applicant's OWN
-        # docstring warns against exactly this: passing criteria=None
-        # triggers its single-applicant fallback (a fresh Applicant fetch
-        # + a fresh Criteria lookup), which is "correct but query-heavy...
-        # never inside a loop." That's exactly what this loop was doing,
-        # once per applicant, turning this function's carefully
-        # bulk-fetched design back into an N+1 query pattern the moment
-        # criteria wasn't configured. rank_applicants already knows the
-        # answer here — criteria_by_pathway already looked this up in bulk
-        # a few lines up — so it can skip straight to "no_criteria" with
-        # zero extra queries instead of asking classify_applicant to
-        # re-derive something already known.
-        if criteria is None:
-            classification = "no_criteria"
-        else:
-            classification = classify_applicant(
-                db, applicant_id, program_id,
-                precomputed_average=average, criteria=criteria,
-            )
+        classification = classify_applicant(
+            db, applicant_id, program_id,
+            precomputed_average=average, criteria=criteria,
+        )
         ranked.append({
             "applicant_id": applicant_id,
             "average": average,
             "classification": classification,
         })
 
-    # None averages (no verified marks yet) sort last, not first/crash —
-    # treating "not yet rankable" as the lowest priority, not highest.
     ranked.sort(key=lambda r: (r["average"] is None, -(r["average"] or 0)))
     return ranked

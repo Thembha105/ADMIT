@@ -50,11 +50,6 @@ def add_mark(
         course_name=course_name,
         prev_institution=prev_institution,
         equivalency_adjustment=equivalency_adjustment if equivalency_adjustment is not None else 1.0,
-        # CHANGED (Option A): matches import_service._upsert_mark — no
-        # transcript-comparison step exists for manual entries either, so
-        # there's nothing the old PENDING_VERIFICATION gate was actually
-        # protecting. See mark_service module docstring below for the
-        # updated reasoning.
         verified=True,
         status=MarkStatus.VERIFIED,
     )
@@ -62,13 +57,6 @@ def add_mark(
     db.flush()
     audit_service.log_change(db, "Mark", new_mark.id, "create", None, mark, created_by)
 
-    # ADDED: backfill Applicant.institution if this mark carries one and
-    # the applicant doesn't have one recorded yet — see
-    # import_service._backfill_applicant_institution's docstring for the
-    # full reasoning. Without this, an external applicant whose marks
-    # were entered manually (rather than through the bundled
-    # ITApplicationProcessing sheet) would show a real institution on
-    # their marks but NULL on the applicant record itself.
     if prev_institution:
         from app.models import Applicant
         from app.services import import_service
@@ -108,7 +96,7 @@ def get_verified_marks(db, applicant_id: int) -> list[Mark]:
  
 def _mark_matches_included_courses(mark, included_courses: set[str]) -> bool:
     """
-    ADDED: does this mark belong to one of the courses that count?
+    does this mark belong to one of the courses that count?
 
     Matches on course_id OR course_name because the two mark sources
     populate different fields — UCT marks carry course_id ("CSC2001F") and
@@ -124,7 +112,7 @@ def _mark_matches_included_courses(mark, included_courses: set[str]) -> bool:
 
 def get_included_courses(weighting_rules) -> set[str] | None:
     """
-    ADDED: pulls the course-inclusion list out of Criteria.weighting_rules.
+    pulls the course-inclusion list out of Criteria.weighting_rules.
 
     The client brief specifies that admissions criteria include "which
     courses count toward an average". Per the team decision, courses are
@@ -154,7 +142,7 @@ def calculate_average(db, applicant_id: int, included_courses: set[str] | None =
     Returns None if there are no verified marks (not 0 — an applicant with
     zero verified marks isn't the same as one who scored zero).
 
-    CHANGED: added included_courses. Previously this averaged EVERY verified
+    added included_courses. Previously this averaged EVERY verified
     mark, which meant the client's "which courses count toward an average"
     requirement was unimplemented — Criteria.weighting_rules was stored and
     audit-logged but never read by anything.
@@ -183,7 +171,7 @@ def calculate_average(db, applicant_id: int, included_courses: set[str] | None =
 def calculate_averages_bulk(db, applicant_ids: list[int],
                             included_courses: set[str] | None = None) -> dict[int, float | None]:
     """
-    ADDED: the same result as calling calculate_average() once per applicant,
+    the same result as calling calculate_average() once per applicant,
     but in ONE query for the whole set instead of one per applicant.
 
     Same round-trip reasoning as everywhere else in this module (see
@@ -273,7 +261,7 @@ def create_mark(db, data, created_by: int) -> Mark:
 
 def _read_marks_file(file_bytes: bytes, filename: str, required_header: str) -> tuple[list, list[dict]]:
     """
-    ADDED: reads either a real .xlsx/.xls workbook OR a CSV file into
+    reads either a real .xlsx/.xls workbook OR a CSV file into
     (headers, rows) — the same shape either caller already expects.
 
     Tries .xlsx first, regardless of what the filename claims — a
@@ -354,19 +342,6 @@ def import_uct_marks(db, file_bytes: bytes, filename: str, imported_by: int) -> 
 
     skipped = len(invalid)
 
-    # FIXED: _upsert_mark's signature was changed (see import_service.py's
-    # Test 12 performance rewrite) to require a pre-built mark_cache and a
-    # pending_audits list, so a caller can supply them in bulk instead of
-    # _upsert_mark querying per row. This function still called it the old
-    # way, with only 4 of its 6 required positional arguments — a TypeError
-    # on every single call, meaning this endpoint was completely broken.
-    #
-    # The fix isn't just "pass empty containers" — an empty mark_cache would
-    # make _upsert_mark find nothing for every row and always insert a new
-    # Mark, even when one already exists for that applicant/course, turning
-    # every re-import into duplicate rows instead of an update. So this
-    # pre-fetches real applicants and their existing marks in two bulk
-    # queries, same as import_snapshot() does for the bundled import path.
     student_numbers = {row["student_number"] for row in parsed}
     applicants_by_number = {
         a.student_number: a
@@ -418,12 +393,6 @@ def import_external_marks(db, file_bytes: bytes, filename: str, imported_by: int
 
     headers, rows = _read_marks_file(file_bytes, filename, required_header="student_number")
 
-    # FIXED: same bug and same fix as import_uct_marks above — _upsert_mark
-    # requires a pre-built mark_cache and pending_audits list, and this
-    # function called it with neither (2 missing required positional args,
-    # TypeError on every call). Pre-fetch applicants and their existing
-    # marks in bulk up front, exactly as import_snapshot() does, so an
-    # already-imported mark is found and updated rather than duplicated.
     student_numbers = {row.get("student_number") for row in rows if row.get("student_number")}
     applicants_by_number = {
         a.student_number: a
@@ -440,12 +409,6 @@ def import_external_marks(db, file_bytes: bytes, filename: str, imported_by: int
         if not student_number or mark_value is None:
             errors += 1
             continue
-        # CHANGED: was a bare float(mark_value) — any non-numeric cell
-        # (including OSS/PA/SP/UP) counted as an error and the row was
-        # dropped entirely. Routes through the same _resolve_mark_value
-        # helper the ASR/UCT parsers use, so OSS/PA/SP/UP become a 50.0
-        # baseline here too, instead of this path silently disagreeing
-        # with the bundled import about the exact same symbols.
         mark_value, _ = import_service._resolve_mark_value(mark_value)
         if mark_value is None:
             errors += 1
@@ -478,7 +441,7 @@ def import_external_marks(db, file_bytes: bytes, filename: str, imported_by: int
 
 def verify_all_pending_for_program(db, program_id: int, verified_by: int) -> dict:
     """
-    ADDED: bulk-verifies every PENDING_VERIFICATION mark belonging to
+    bulk-verifies every PENDING_VERIFICATION mark belonging to
     applicants who have an application to this program.
 
     WHY THIS EXISTS — read before assuming it's a shortcut:

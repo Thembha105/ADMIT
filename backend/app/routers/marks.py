@@ -25,9 +25,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/marks", tags=["marks"])
 
-# ════════════════════════════════════════════════════════════════════════════
 # READ - Get all marks for an applicant
-# ════════════════════════════════════════════════════════════════════════════
 
 @router.get("/applicant/{applicant_id}", response_model=list[MarkResponse])
 def get_applicant_marks(
@@ -42,9 +40,7 @@ def get_applicant_marks(
     return marks
 
 
-# ════════════════════════════════════════════════════════════════════════════
 # READ - Get marks by source (UCT or External)
-# ════════════════════════════════════════════════════════════════════════════
 
 @router.get("/applicant/{applicant_id}/uct", response_model=list[MarkResponse])
 def get_uct_marks(
@@ -72,9 +68,7 @@ def get_external_marks(
     return marks
 
 
-# ════════════════════════════════════════════════════════════════════════════
 # CREATE - Add a single mark (manual entry for external marks)
-# ════════════════════════════════════════════════════════════════════════════
 
 @router.post("/", response_model=MarkResponse, status_code=status.HTTP_201_CREATED)
 def create_mark(
@@ -117,9 +111,7 @@ def create_mark(
         )
 
 
-# ════════════════════════════════════════════════════════════════════════════
 # UPDATE - Verify a mark (mark it as checked/approved)
-# ════════════════════════════════════════════════════════════════════════════
 
 @router.post("/{mark_id}/verify")
 def verify_mark(
@@ -159,10 +151,7 @@ def verify_mark(
             detail="Could not verify the mark. Please try again.",
         )
 
-
-# ════════════════════════════════════════════════════════════════════════════
 # IMPORT - Batch import UCT marks from spreadsheet
-# ════════════════════════════════════════════════════════════════════════════
 
 @router.post("/import/uct")
 def import_uct_marks(
@@ -213,9 +202,7 @@ def import_uct_marks(
         )
 
 
-# ════════════════════════════════════════════════════════════════════════════
 # IMPORT - Batch import External marks from spreadsheet (CSC06)
-# ════════════════════════════════════════════════════════════════════════════
 
 @router.post("/import/external")
 def import_external_marks(
@@ -261,9 +248,7 @@ def import_external_marks(
             detail="Import failed. Please check the file format and try again.",
         )
 
-# ════════════════════════════════════════════════════════════════════════════
 # UPDATE - Bulk-verify all pending marks for a program
-# ════════════════════════════════════════════════════════════════════════════
 
 @router.post("/verify-all/{program_id}")
 def verify_all_pending_marks(
@@ -271,22 +256,6 @@ def verify_all_pending_marks(
     db: Session = Depends(get_db),
     current_user=Depends(require_permission("verify_mark")),
 ):
-    """
-    ADDED: verifies every pending mark for a program in one action.
-
-    Exists because imports create marks as PENDING_VERIFICATION, and
-    unverified marks are excluded from every average and ranking — so a
-    freshly imported cohort has no usable averages at all until verification
-    happens. With hundreds of marks per import, the per-mark endpoint above
-    isn't a practical way to get there.
-
-    See mark_service.verify_all_pending_for_program's docstring for the full
-    reasoning, including the open question about transcript upload that makes
-    per-mark review meaningful.
-
-    Permission: "verify_mark" — same as the single-mark endpoint (admin and
-    convener, per user_service.PERMISSIONS).
-    """
     try:
         summary = mark_service.verify_all_pending_for_program(
             db, program_id, verified_by=current_user.id

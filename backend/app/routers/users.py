@@ -22,12 +22,6 @@ from app.models import UserRole
 from app.services import user_service
 from app.schemas.user import UserCreate, UserUpdate, UserResponse
 
-# ADDED: matches the pattern already in imports.py — see the except blocks
-# below for why raw exception text no longer reaches the client. Worth
-# being extra careful here specifically: user_service.create_user() takes
-# a plaintext password, so nothing about that value should ever land in a
-# log line — only non-sensitive identifiers (email, user_id) are logged
-# below, never data or password.
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/users", tags=["users"])

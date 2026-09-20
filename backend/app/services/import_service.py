@@ -168,11 +168,7 @@ def _parse_uct_marks_sheet(rows: list[dict]) -> tuple[list[dict], list[str]]:
             raw_mark = row.get(course_id)
             if raw_mark in (None, "", " "):
                 continue
-            # CHANGED: was an inline isdigit() check that just flagged and
-            # skipped every non-numeric value. Now routes through
-            # _resolve_mark_value so OSS/PA/SP/UP become a 50.0 baseline
-            # instead of being dropped — see that function's docstring for
-            # the full reasoning and what's deliberately excluded.
+           
             mark_value, _ = _resolve_mark_value(raw_mark)
             if mark_value is None:
                 # e.g. "47F" or a class symbol — not a numeric mark and
@@ -203,22 +199,12 @@ def _parse_it_processing_sheet(rows: list[dict]) -> tuple[list[dict], list[str]]
             raw_mark = row.get(course_id)
             if raw_mark in (None, "", " "):
                 continue
-            # CHANGED: same _resolve_mark_value routing as
-            # _parse_uct_marks_sheet — see that function's comment.
             mark_value, _ = _resolve_mark_value(raw_mark)
             if mark_value is None:
                 invalid.append(f"Non-numeric mark '{raw_mark}' for {student_number}/{course_id}")
                 continue
             marks.append({"course_name": course_id, "mark": mark_value, "source": MarkSource.EXTERNAL})
 
-        # ADDED: read the applicant's previous institution from the real
-        # column name confirmed against actual ASR export data — despite
-        # being labeled "Prev University+Degree", every sampled value was
-        # a plain institution name (e.g. "University of Ghana"), no degree
-        # title mixed in. Only institution is captured here; there's no
-        # column on Applicant for a previous degree TITLE as text (only
-        # the boolean correct_prev_degree/degree_completed flags below,
-        # which come from separate columns and were already working).
         institution = row.get("Prev University+Degree") or None
 
         parsed.append({
@@ -227,12 +213,6 @@ def _parse_it_processing_sheet(rows: list[dict]) -> tuple[list[dict], list[str]]
                 "has_min_viable_marks": _to_bool(row.get("HasMinViableMarks")),
                 "correct_prev_degree": _to_bool(row.get("CorrectPrevDegree")),
                 "degree_completed": _to_bool(row.get("DegreeCompleted")),
-                # ADDED: "institution" rides in this same dict even though
-                # it isn't a screening flag — _import_it_processing_rows()
-                # applies every key in "screening" generically via setattr,
-                # matched by field name against the Applicant model, so
-                # adding it here is enough; no change needed to the
-                # function that consumes this dict.
                 "institution": institution,
             },
             "marks": marks,
@@ -246,33 +226,11 @@ def _to_bool(value) -> bool | None:
         return None
     return str(value).strip().upper() in ("Y", "YES", "TRUE", "1")
 
-
-# ADDED: result symbols that represent a genuine pass but carry no numeric
-# score at all — per the university's own "Explanation of Codes and
-# Symbols Used" guide: PA (pass, certain postgrad courses graded
-# pass/fail only), UP (unclassified/condoned pass), SP (pass via
-# supplementary exam), OSS (subminima failed but a supplementary exam was
-# awarded — still an open, passing-track outcome, not a firm fail).
-#
-# Team decision: these should still count toward an applicant's average
-# rather than vanish from it, since a real pass shouldn't be silently
-# dropped just because it has no percentage attached — recorded as a flat
-# 50.0 baseline instead.
-#
-# Deliberately NOT included: the class symbols "1"/"2+"/"2-"/"3" — those
-# aren't blank scores, they're a different encoding of a real percentage
-# range (e.g. "1" = First Class, 75-100%), and "1"/"3" specifically look
-# like plain digits, so folding them into this baseline-50 rule would
-# silently misclassify a first-class pass as a near-failing one. Left
-# alone on purpose — same as every fail code and administrative code
-# (F, FS, DPR, AB, etc.), which still get flagged and skipped, not
-# baselined, since 50 isn't a defensible stand-in for any of those either.
 BASELINE_PASS_SYMBOLS = {"OSS", "PA", "SP", "UP"}
-
 
 def _resolve_mark_value(raw_mark) -> tuple[float | None, bool]:
     """
-    ADDED: turns one spreadsheet cell into a numeric mark, applying the
+    turns one spreadsheet cell into a numeric mark, applying the
     BASELINE_PASS_SYMBOLS rule above. Returns (value, was_baseline):
       - a real number, or a numeric-looking string -> (float(value), False)
       - one of BASELINE_PASS_SYMBOLS -> (50.0, True)
@@ -320,13 +278,10 @@ def _parse_motivations_sheet(rows: list[dict], headers: list) -> tuple[list[dict
  
 #DB HELPERS — to prevent blindly inserting :
 #N.B Upsert - updates a record if it exists or inserts a new record if it does not.
-
- 
- 
  
 def _mark_key(applicant_id: int, source, course_id, course_name) -> tuple:
     """
-    ADDED: builds the dict key used by the pre-fetched mark cache. Mirrors
+    builds the dict key used by the pre-fetched mark cache. Mirrors
     exactly the lookup _upsert_mark used to do as a database query — UCT
     marks are identified by course_id, external marks by course_name (see
     _upsert_mark's docstring for why the keying differs by source).
@@ -337,7 +292,7 @@ def _mark_key(applicant_id: int, source, course_id, course_name) -> tuple:
 
 def _build_mark_cache(db, applicant_ids: list[int]) -> dict:
     """
-    ADDED: one bulk query fetching every existing mark belonging to the
+    one bulk query fetching every existing mark belonging to the
     applicants a sheet touches, keyed the same way _upsert_mark looks marks
     up. Replaces the per-mark SELECT that _upsert_mark used to run itself —
     that was ~800 round-trips per marks sheet (~160s at the ~200ms latency
@@ -354,7 +309,7 @@ def _build_mark_cache(db, applicant_ids: list[int]) -> dict:
 
 def _backfill_applicant_institution(db, applicant: Applicant, prev_institution: str | None, changed_by: int | None) -> None:
     """
-    ADDED: fills Applicant.institution from a mark's prev_institution, but
+    Fills Applicant.institution from a mark's prev_institution, but
     only when the applicant doesn't have one recorded yet.
 
     Applicant.institution and Mark.prev_institution are two different
@@ -400,7 +355,7 @@ def _upsert_mark(db, applicant: Applicant, mark_row: dict, imported_by: int,
     marks_created apart from marks_updated — a plain "did anything change" boolean
     conflates the two and leaves marks_updated permanently at zero.
 
-    CHANGED (performance): two round-trips per mark have been removed.
+    Performance: two round-trips per mark have been removed.
       1. The db.query(Mark).filter_by(...).first() lookup is gone — the
          caller now pre-fetches all relevant marks in one bulk query
          (_build_mark_cache) and passes the dict in.

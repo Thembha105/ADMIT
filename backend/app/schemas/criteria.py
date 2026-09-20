@@ -6,11 +6,6 @@ schemas/criteria.py
 
 Pydantic schemas for Criteria — used by the Criteria page.
 
-CHANGED: Criteria is now scoped per (program_id, source), not per program_id
-alone. CSC05 (internal) and CSC06 (external/IT) are two pathways into the same
-programme and are held to different admission standards, per the client brief
-("criteria vary by applicant institution and programme"). So every schema here
-carries the pathway, and a programme has TWO criteria rows rather than one.
 """
 
 from pydantic import BaseModel
@@ -26,9 +21,6 @@ class CriteriaBase(BaseModel):
     """
 
     program_id: int
-    # ADDED: which applicant pathway these thresholds apply to. Required —
-    # there is no longer a programme-wide default, so a client must say which
-    # pathway it means (see the criteria-per-pathway migration).
     source: ApplicantPathway
     threshold_accept: float  # minimum average to automatically accept
     threshold_reject: float  # maximum average below which to automatically reject

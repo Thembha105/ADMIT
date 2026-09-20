@@ -17,13 +17,18 @@ from datetime import datetime
 
 from app.database import get_db
 from app.dependencies import get_current_user, require_permission
-from app.models import UserRole
+from app.models import UserRole, AuditActionType
 from app.services import audit_service
+
+# ADDED: matches the pattern already in imports.py — see the except blocks
+# below for why raw exception text no longer reaches the client.
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/audit", tags=["audit"])
 
+# ════════════════════════════════════════════════════════════════════════════
 # READ - Get audit log entries (with filtering)
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.get("/")
 def list_audit_logs(
@@ -32,7 +37,7 @@ def list_audit_logs(
     table_name: str | None = Query(None),
     record_id: int | None = Query(None),
     user_id: int | None = Query(None),
-    action_type: str | None = Query(None),
+    action_type: AuditActionType | None = Query(None),  # CHANGED: typed, so a bad value is a 422 not a 500
     start_date: datetime | None = Query(None),
     end_date: datetime | None = Query(None),
     skip: int = Query(0, ge=0),
@@ -92,7 +97,9 @@ def list_audit_logs(
         )
 
 
+# ════════════════════════════════════════════════════════════════════════════
 # READ - Get high-level statistics (audit summary)
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.get("/statistics/summary")
 def get_audit_statistics(
@@ -128,7 +135,11 @@ def get_audit_statistics(
         )
 
 
+
+
+# ════════════════════════════════════════════════════════════════════════════
 # READ - Get audit trail for a specific record
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.get("/{table_name}/{record_id}")
 def get_record_history(
@@ -176,7 +187,9 @@ def get_record_history(
         )
 
 
+# ════════════════════════════════════════════════════════════════════════════
 # READ - Get user activity summary (what user changed)
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.get("/user/{user_id}/activity")
 def get_user_activity(
@@ -232,7 +245,9 @@ def get_user_activity(
         )
 
 
+# ════════════════════════════════════════════════════════════════════════════
 # READ - Export audit log (for compliance reports)
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.post("/export")
 def export_audit_log(
@@ -249,16 +264,7 @@ def export_audit_log(
     Query params:
     - start_date, end_date: Filter exported date range
     
-    Returns:
-    {
-      "file_path": "/exports/audit-log-2025-08-20.csv",
-      "exported_rows": 2345,
-      "date_range": {
-        "start": "2025-08-01T00:00:00Z",
-        "end": "2025-08-31T23:59:59Z"
-      },
-      "message": "Audit log exported successfully"
-    }
+    Returns: the CSV file itself, as a download (audit-log-YYYY-MM-DD.csv).
     
     CSV format:
     timestamp,user_id,user_name,table_name,record_id,field_changed,old_value,new_value,action_type
@@ -271,7 +277,15 @@ def export_audit_log(
             start_date=start_date,
             end_date=end_date,
         )
-        return export_result
+        # CHANGED: sends the CSV back as a download. It used to return only
+        # the file's path on the server, which a browser can't open.
+        import os
+        from fastapi.responses import FileResponse
+        return FileResponse(
+            export_result["file_path"],
+            media_type="text/csv",
+            filename=os.path.basename(export_result["file_path"]),
+        )
     except Exception:
         logger.exception("Audit log export failed")
         raise HTTPException(

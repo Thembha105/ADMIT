@@ -49,7 +49,6 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_index(op.f("ix_committee_votes_id"), table_name="committee_votes")
     op.drop_table("committee_votes")
-    # The enum type is dropped automatically with the table on most
-    # PostgreSQL/Alembic setups; if a stale "committeevotechoice" type
-    # causes a conflict on a future upgrade, drop it manually:
-    # op.execute("DROP TYPE IF EXISTS committeevotechoice")
+    # CHANGED: Postgres keeps the enum type after the table is dropped, so
+    # drop it here or the next upgrade fails with "type already exists".
+    op.execute("DROP TYPE IF EXISTS committeevotechoice")

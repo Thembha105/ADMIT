@@ -59,6 +59,14 @@ interface RequestOptions {
   skipAuth?: boolean;
 }
 
+// ADDED: an expired or invalid session ends at the login page.
+function handleExpiredSession(): void {
+  clearToken();
+  if (typeof window !== "undefined" && window.location.pathname !== "/") {
+    window.location.replace("/");
+  }
+}
+
 export async function apiFetch<T>(
   path: string,
   options: RequestOptions = {}
@@ -82,11 +90,12 @@ export async function apiFetch<T>(
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
 
-  /* 401 means the token is missing/expired/invalid  clear it so the
-     rest of the app doesn't keep sending a dead token, and let the
-   caller (usually a route guard) redirect to /login.*/
-  if (response.status === 401) {
-    clearToken();
+  /* 401 means the token is missing/expired/invalid. CHANGED: besides
+     clearing it, send the user back to the login page — before, they were
+     left on the page with an "Invalid token" error. Not for the login
+     request itself (skipAuth), where a 401 just means a wrong password. */
+  if (response.status === 401 && !skipAuth) {
+    handleExpiredSession();
   }
 
   if (!response.ok) {
@@ -131,7 +140,7 @@ export async function apiUpload<T>(
   });
 
   if (response.status === 401) {
-    clearToken();
+    handleExpiredSession();
   }
 
   if (!response.ok) {
@@ -187,7 +196,7 @@ export async function apiDownload(
   });
 
   if (response.status === 401) {
-    clearToken();
+    handleExpiredSession();
   }
 
   if (!response.ok) {

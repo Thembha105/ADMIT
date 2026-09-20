@@ -42,7 +42,7 @@ class ApplicationResponse(ApplicationBase):
     """What the API sends back when reading an application."""
     id: int  # server-assigned, never sent by the client
  
-    status: ApplicationStatus  # applied / reviewed / decision_pending
+    status: ApplicationStatus  # applied / reviewed / ready_to_register
     is_late: bool  # computed by service logic, not raw import data — see models.py comment on this field
  
     created_at: datetime

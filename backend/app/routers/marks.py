@@ -16,16 +16,18 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.dependencies import get_current_user, require_permission
 from app.models import UserRole, MarkSource
-from app.services import mark_service, audit_service
+from app.services import mark_service, audit_service, criteria_service
 from app.schemas.mark import MarkCreate, MarkResponse, CourseMarkEntry
 
-# ADDED: matches the pattern already in imports.py - see the except blocks
+# ADDED: matches the pattern already in imports.py — see the except blocks
 # below for why raw exception text no longer reaches the client.
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/marks", tags=["marks"])
 
+# ════════════════════════════════════════════════════════════════════════════
 # READ - Get all marks for an applicant
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.get("/applicant/{applicant_id}", response_model=list[MarkResponse])
 def get_applicant_marks(
@@ -40,7 +42,9 @@ def get_applicant_marks(
     return marks
 
 
+# ════════════════════════════════════════════════════════════════════════════
 # READ - Get marks by source (UCT or External)
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.get("/applicant/{applicant_id}/uct", response_model=list[MarkResponse])
 def get_uct_marks(
@@ -68,7 +72,9 @@ def get_external_marks(
     return marks
 
 
+# ════════════════════════════════════════════════════════════════════════════
 # CREATE - Add a single mark (manual entry for external marks)
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.post("/", response_model=MarkResponse, status_code=status.HTTP_201_CREATED)
 def create_mark(
@@ -77,9 +83,11 @@ def create_mark(
     current_user=Depends(require_permission("create_mark")),
 ):
     """
-    Create a mark (typically external - manually entered from transcript).
-    
-    Requires: Convenor or Committee Member role.
+    Create a mark (typically external — manually entered from transcript).
+    The Marks page uses PUT /applicant/{id}/course/{code} below instead.
+
+    Requires: "create_mark" (admin and convener). Stored as verified.
+    The mark must be 0-100 (checked by MarkCreate).
     
     Body:
     {
@@ -92,11 +100,13 @@ def create_mark(
       "equivalency_adjustment": 0.95
     }
     
-    Equivalency adjustment is a lookup from institution equivalency table
-    (e.g., 80% from University Y = 76% equivalent at UCT, so 0.95 factor).
+    equivalency_adjustment is a multiplier for marks from another institution
+    (e.g. 80% at University Y counted as 76% at UCT -> 0.95).
     """
     try:
         mark = mark_service.create_mark(db, data, created_by=current_user.id)
+        # ADDED: a new mark can change the applicant's automated decision
+        criteria_service.recalculate_for_applicant(db, data.applicant_id, current_user.id)
         db.commit()
         return mark
     except ValueError as e:
@@ -111,7 +121,9 @@ def create_mark(
         )
 
 
+# ════════════════════════════════════════════════════════════════════════════
 # UPDATE - Verify a mark (mark it as checked/approved)
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.post("/{mark_id}/verify")
 def verify_mark(
@@ -122,7 +134,7 @@ def verify_mark(
     """
     Mark a previously-pending mark as verified (checked/approved).
 
-    Requires: Admin or Convenor role (see PERMISSIONS - both hold "verify_mark").
+    Requires: Admin or Convenor role (see PERMISSIONS — both hold "verify_mark").
 
     Used when:
     1. An admin imports UCT marks -> all start as pending verification
@@ -131,13 +143,15 @@ def verify_mark(
 
     Delegates to mark_service.verify_mark(), which is the one place allowed
     to change verified/status (see mark_service's own docstring) and already
-    logs the change - reimplementing that here would risk the two paths
+    logs the change — reimplementing that here would risk the two paths
     drifting apart.
     """
     from app.models import MarkStatus
 
     try:
         mark = mark_service.verify_mark(db, mark_id, MarkStatus.VERIFIED, verified_by=current_user.id)
+        # ADDED: a newly verified mark now counts toward the average
+        criteria_service.recalculate_for_applicant(db, mark.applicant_id, current_user.id)
         db.commit()
         return {"message": "Mark verified", "mark_id": mark.id}
     except ValueError as e:
@@ -151,7 +165,10 @@ def verify_mark(
             detail="Could not verify the mark. Please try again.",
         )
 
+
+# ════════════════════════════════════════════════════════════════════════════
 # IMPORT - Batch import UCT marks from spreadsheet
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.post("/import/uct")
 def import_uct_marks(
@@ -175,11 +192,11 @@ def import_uct_marks(
        a. Find applicant by student_number
        b. Create/update Mark for each course
        c. Log each change to AuditLog
-       d. Mark as status=PENDING_VERIFICATION (awaits convenor review)
+       d. Stored as verified (the values come straight from PeopleSoft)
     3. Return summary: { created: 50, updated: 12, errors: 2, flagged: 1 }
-    
-    All marks start as unverified (verified=false). Convenor must explicitly
-    verify each one via /marks/{mark_id}/verify endpoint.
+
+    Marks outside 0-100 are skipped and reported. Afterwards every
+    programme's automated decisions are recalculated.
     """
     try:
         summary = mark_service.import_uct_marks(
@@ -188,6 +205,8 @@ def import_uct_marks(
             filename=file.filename,
             imported_by=current_user.id,
         )
+        # ADDED: imported marks can change automated decisions
+        criteria_service.recalculate_every_program(db, current_user.id)
         db.commit()
         return summary
     except ValueError as e:
@@ -202,7 +221,9 @@ def import_uct_marks(
         )
 
 
+# ════════════════════════════════════════════════════════════════════════════
 # IMPORT - Batch import External marks from spreadsheet (CSC06)
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.post("/import/external")
 def import_external_marks(
@@ -235,6 +256,8 @@ def import_external_marks(
             filename=file.filename,
             imported_by=current_user.id,
         )
+        # ADDED: imported marks can change automated decisions
+        criteria_service.recalculate_every_program(db, current_user.id)
         db.commit()
         return summary
     except ValueError as e:
@@ -248,7 +271,9 @@ def import_external_marks(
             detail="Import failed. Please check the file format and try again.",
         )
 
+# ════════════════════════════════════════════════════════════════════════════
 # UPDATE - Bulk-verify all pending marks for a program
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.post("/verify-all/{program_id}")
 def verify_all_pending_marks(
@@ -260,7 +285,7 @@ def verify_all_pending_marks(
     ADDED: verifies every pending mark for a program in one action.
 
     Exists because imports create marks as PENDING_VERIFICATION, and
-    unverified marks are excluded from every average and ranking - so a
+    unverified marks are excluded from every average and ranking — so a
     freshly imported cohort has no usable averages at all until verification
     happens. With hundreds of marks per import, the per-mark endpoint above
     isn't a practical way to get there.
@@ -269,13 +294,15 @@ def verify_all_pending_marks(
     reasoning, including the open question about transcript upload that makes
     per-mark review meaningful.
 
-    Permission: "verify_mark" - same as the single-mark endpoint (admin and
+    Permission: "verify_mark" — same as the single-mark endpoint (admin and
     convener, per user_service.PERMISSIONS).
     """
     try:
         summary = mark_service.verify_all_pending_for_program(
             db, program_id, verified_by=current_user.id
         )
+        # ADDED: newly verified marks now count toward averages
+        criteria_service.recalculate_program(db, program_id, current_user.id)
         db.commit()
         return summary
     except ValueError as e:
@@ -322,6 +349,8 @@ def set_course_mark(
     """
     try:
         mark = mark_service.set_course_mark(db, applicant_id, course_code, data.mark, current_user.id)
+        # ADDED: the changed mark can change the applicant's automated decision
+        criteria_service.recalculate_for_applicant(db, applicant_id, current_user.id)
         db.commit()
     except ValueError as e:
         db.rollback()

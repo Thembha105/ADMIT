@@ -1,13 +1,14 @@
 """
 application_service.py
  
-Manages Application (the applicant-to-program link + its lifecycle status),
-and assembles the export data the Decisions page needs to generate an
-outbound Decisions-<date>.xlsx (see import pipeline notes — that file's
-schema is Campus Id, Academic Plan, Last Name, First Name, Decision).
- 
-Note: import_service has its own _get_or_create_application() helper —
-same known overlap flagged in applicant_service/mark_service, not resolved here.
+Manages Application (the applicant-to-program link) and three things built
+on it:
+  - the lifecycle Status (applied -> reviewed -> ready_to_register), kept in
+    step automatically by sync_status()
+  - the comparison with the faculty's own records from the ASR
+    (asr_state / asr_mismatch / find_asr_mismatches)
+  - the rows of the outbound Decisions export (export_decision_list): Campus
+    Id, Academic Plan, Last Name, First Name, Decision.
 """
  
 from sqlalchemy.orm import joinedload, selectinload
@@ -29,21 +30,8 @@ def list_applications(db, program_id: int | None = None, status: ApplicationStat
     return q.all()
  
  
-def update_status(db, application_id: int, new_status: ApplicationStatus, updated_by: int) -> Application:
-    """
-    Advances an application's lifecycle status (applied -> reviewed ->
-    ready_to_register). Kept separate from a general update — same reasoning
-    as mark_service.verify_mark() being its own function rather than a field
-    in a generic update: a status transition is a deliberate action.
-    """
-    application = get_application(db, application_id)
-    if application is None:
-        raise ValueError(f"No application found with id {application_id}")
- 
-    old_status = application.status
-    application.status = new_status
-    audit_service.log_change(db, "Application", application.id, "status", old_status, new_status, updated_by)
-    return application
+# REMOVED: update_status() — nothing called it, and Status is no longer set
+# by hand: sync_status() below works it out from votes and decisions.
  
  
 # ════════════════════════════════════════════════════════════════════════════
@@ -311,6 +299,12 @@ def export_decision_list(
     """
     applications = (
         db.query(Application)
+        # CHANGED (performance only — the exported rows are identical): the
+        # join matched rows but did NOT load the related objects, so every
+        # `application.applicant` and `application.decisions` access in the
+        # loop below fired its own lazy-load query. At ~200ms latency that
+        # made "Generate Decision Export" take minutes; these two options
+        # fetch both up front so the loop never touches the network.
         .options(
             joinedload(Application.applicant),
             selectinload(Application.decisions),
@@ -326,6 +320,9 @@ def export_decision_list(
         latest_decision = max(
             application.decisions, key=lambda d: (d.decision_date, d.id)
         )
+
+        # CHANGED: the Decision column is decision_status read as-is — it
+        # already holds ASR's wording, so there is no mapping.
         decision = (latest_decision.decision_status or "").strip()
         if not decision or decision.lower().startswith("under review"):
             continue

@@ -43,10 +43,21 @@ PERMISSIONS: dict[UserRole, set[str]] = {
         "set_criteria",
         "verify_mark",
         "record_decision",   # decide/override directly — authoritative, closes voting
+        # REMOVED: "export_decisions" — team decided export is admin-only.
+        # Decisions.tsx already hid the export button from conveners; this
+        # closes the matching gap on the backend, so a convener can no
+        # longer reach POST /api/decisions/export/{program_id} directly
+        # (curl/Postman/devtools) even though the UI never offered it.
         "view_all",
     },
     UserRole.COMMITTEE_MEMBER: {
-
+        # CHANGED: "record_decision" (calls POST /api/decisions/ directly) is
+        # gone — that would let a member bypass the quorum entirely. In its
+        # place: "cast_vote", which only allows casting one structured vote
+        # (POST /api/committee-votes/...), still enforcing the one-vote-lock
+        # and quorum rule in committee_vote_service.cast_vote(). Their vote is
+        # still recorded in the database exactly as before — this only removes
+        # the ability to skip voting and record a decision unilaterally.
         "cast_vote",
         # ADDED: the spec has the convener OR committee members enter CSC06
         # marks read off transcripts. Deliberately narrower than create_mark.
@@ -112,6 +123,8 @@ def create_user(db, email: str, username: str, password: str, full_name: str, ro
         raise ValueError(f"A user with email {email} already exists.")
     if db.query(User).filter_by(username=username).first() is not None:
         raise ValueError(f"A user with username {username} already exists.")
+    if role == UserRole.CONVENER:
+        _ensure_no_other_active_convener(db, exclude_user_id=None)
 
     user = User(
         email=email,
@@ -153,6 +166,23 @@ def update_user(db, user_id: int, updates: dict, updated_by: int) -> User:
     if user is None:
         raise ValueError(f"No user found with id {user_id}")
 
+    # ADDED: safeguards so the system can't be left without an admin, and
+    # the spec's "one programme convener" holds.
+    new_role = updates.get("role") or user.role
+    new_active = updates["is_active"] if updates.get("is_active") is not None else user.is_active
+    if user.role == UserRole.ADMIN and user.is_active and (new_role != UserRole.ADMIN or not new_active):
+        if user_id == updated_by:
+            raise ValueError("You can't deactivate your own account or remove your own admin role.")
+        other_admins = (
+            db.query(User)
+            .filter(User.role == UserRole.ADMIN, User.is_active.is_(True), User.id != user_id)
+            .count()
+        )
+        if other_admins == 0:
+            raise ValueError("This is the last active admin; add another admin first.")
+    if new_role == UserRole.CONVENER and new_active:
+        _ensure_no_other_active_convener(db, exclude_user_id=user_id)
+
     for field_name, new_value in updates.items():
         if new_value is not None and getattr(user, field_name, None) != new_value:
             audit_service.log_change(
@@ -161,6 +191,15 @@ def update_user(db, user_id: int, updates: dict, updated_by: int) -> User:
             setattr(user, field_name, new_value)
 
     return user
+
+
+def _ensure_no_other_active_convener(db, exclude_user_id: int | None) -> None:
+    """ADDED: the spec has one programme convener."""
+    query = db.query(User).filter(User.role == UserRole.CONVENER, User.is_active.is_(True))
+    if exclude_user_id is not None:
+        query = query.filter(User.id != exclude_user_id)
+    if query.first() is not None:
+        raise ValueError("There is already an active convener. Deactivate them first.")
 
 
 def check_permission(db, user_id: int, action: str) -> bool:

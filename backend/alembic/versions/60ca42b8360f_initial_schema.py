@@ -209,3 +209,9 @@ def downgrade() -> None:
     op.drop_index(op.f('ix_applicants_id'), table_name='applicants')
     op.drop_table('applicants')
     # ### end Alembic commands ###
+
+    # ADDED: Postgres keeps enum types after their tables are dropped, so a
+    # later "upgrade" from empty failed with "type ... already exists".
+    for enum_type in ("applicantpathway", "applicationstatus", "auditactiontype",
+                      "decisionstatus", "marksource", "markstatus", "userrole"):
+        op.execute(f"DROP TYPE IF EXISTS {enum_type}")

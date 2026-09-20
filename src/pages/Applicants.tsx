@@ -274,7 +274,8 @@ function Applicants({ role }: ApplicantsProps) {
                         onChange={(e) =>
                             setSearchApplicant(e.target.value)
                         }
-                        placeholder="Search for applicant by name or applicant ID"
+                        placeholder="Search for applicant by name or Campus Id"
+                        aria-label="Search applicants"
                         className="search-input"
                     />
 
@@ -390,6 +391,7 @@ function Applicants({ role }: ApplicantsProps) {
 
                             <select
                                 value={academicPlan}
+                                aria-label="Academic plan"
                                 onChange={(e) =>
                                     setAcademicPlan(e.target.value)
                                 }
@@ -430,6 +432,7 @@ function Applicants({ role }: ApplicantsProps) {
 
                             <select
                                 value={selectedDecision}
+                                aria-label="Decision"
                                 onChange={(e) =>
                                     setSelectedDecision(e.target.value)
                                 }
@@ -501,7 +504,7 @@ function Applicants({ role }: ApplicantsProps) {
 
                                 <tr>
                                     <th>
-                                        CampusID
+                                        Campus Id
                                     </th>
 
                                     <th>
@@ -513,7 +516,7 @@ function Applicants({ role }: ApplicantsProps) {
                                     </th>
 
                                     <th>
-                                        Programme
+                                        Academic Plan
                                     </th>
 
                                     <th>

@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import "../index.css";
 import Sidebar from "../components/Sidebar";
 import type { Role } from "../types";
-import { canEditCriteria, canViewCriteria } from "../types";
+import { canEditCriteria } from "../types";
 // shared API client, same one every other wired page uses.
 import { apiFetch, ApiError } from "../api/client";
 
@@ -44,14 +44,34 @@ interface CriteriaProps {
 const MAX_ACCEPT_THRESHOLD = 100;
 const MIN_REJECT_THRESHOLD = 50;
 
+// ADDED: the courses that can count toward an average ("which courses count"
+// is part of the admissions criteria). No list saved means all four count.
+const COURSES = ["CSC2001F", "CSC2002S", "CSC3002F", "CSC3003S"];
+
+function coursesOf(row: CriteriaRow | null): string[] {
+  return row?.weighting_rules?.included_courses ?? COURSES;
+}
+
+function sameCourses(a: string[], b: string[]): boolean {
+  return a.length === b.length && [...a].sort().join() === [...b].sort().join();
+}
+
+interface Draft {
+  accept: string;
+  reject: string;
+  courses: string[];
+}
+
+const EMPTY_DRAFT: Draft = { accept: "", reject: "", courses: COURSES };
+
 const PATHWAYS: { value: "csc05" | "csc06"; label: string }[] = [
   { value: "csc05", label: "CSC05 - Internal Students" },
   { value: "csc06", label: "CSC06 - External Students" },
 ];
 
 function Criteria({ role }: CriteriaProps) {
+  // Every role can view this page; only the convener edits (see App.tsx / types.ts)
   const isEditor = canEditCriteria(role);
-  const isViewer = canViewCriteria(role);
 
   const [programId, setProgramId] = useState<number | null>(null);
 
@@ -62,9 +82,9 @@ function Criteria({ role }: CriteriaProps) {
   });
 
   // Editable draft values per pathway
-  const [drafts, setDrafts] = useState<Record<string, { accept: string; reject: string }>>({
-    csc05: { accept: "", reject: "" },
-    csc06: { accept: "", reject: "" },
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({
+    csc05: EMPTY_DRAFT,
+    csc06: EMPTY_DRAFT,
   });
 
   /* Per-pathway qualifying counts, fetched alongside the criteria and
@@ -82,21 +102,34 @@ function Criteria({ role }: CriteriaProps) {
   // Which pathway is mid-save, so only that button pressed shows "Saving..." 
   const [saving, setSaving] = useState<string | null>(null);
 
-  /*fetches one pathway's qualifying counts. A 404 means that pathway
-   has no criteria saved yet, which is a normal state (the card shows the
-   "not set" message instead), so it clears the counts rather than erroring.*/
+  // ADDED: messages clear themselves after a few seconds. The timer is kept
+  // so a newer message isn't cleared early by an older message's timer.
+  const messageTimer = useRef<number | null>(null);
+  function flash(kind: "saved" | "error", text: string, ms = 3000) {
+    if (messageTimer.current !== null) window.clearTimeout(messageTimer.current);
+    setSaveMessage(kind === "saved" ? text : "");
+    setErrorMessage(kind === "error" ? text : "");
+    messageTimer.current = window.setTimeout(() => {
+      setSaveMessage("");
+      setErrorMessage("");
+    }, ms);
+  }
+  useEffect(() => () => {
+    if (messageTimer.current !== null) window.clearTimeout(messageTimer.current);
+  }, []);
+
+  /*fetches one pathway's qualifying counts. CHANGED: never throws — the
+   counts are extra information, so if they can't be loaded the card simply
+   doesn't show them, instead of the whole page (or a save that actually
+   worked) reporting an error. A 404 means no criteria saved yet.*/
   async function refreshSummary(id: number, pathway: string) {
     try {
       const summary = await apiFetch<QualificationSummary>(
         `/criteria/${id}/${pathway}/qualification-summary`
       );
       setSummaries((current) => ({ ...current, [pathway]: summary }));
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 404) {
-        setSummaries((current) => ({ ...current, [pathway]: null }));
-        return;
-      }
-      throw err;
+    } catch {
+      setSummaries((current) => ({ ...current, [pathway]: null }));
     }
   }
 
@@ -122,15 +155,16 @@ function Criteria({ role }: CriteriaProps) {
         if (cancelled) return;
 
         const byPathway: Record<string, CriteriaRow | null> = { csc05: null, csc06: null };
-        const draftValues: Record<string, { accept: string; reject: string }> = {
-          csc05: { accept: "", reject: "" },
-          csc06: { accept: "", reject: "" },
+        const draftValues: Record<string, Draft> = {
+          csc05: EMPTY_DRAFT,
+          csc06: EMPTY_DRAFT,
         };
         for (const row of rows) {
           byPathway[row.source] = row;
           draftValues[row.source] = {
             accept: String(row.threshold_accept),
             reject: String(row.threshold_reject),
+            courses: coursesOf(row),
           };
         }
         setCriteriaRows(byPathway);
@@ -163,6 +197,16 @@ function Criteria({ role }: CriteriaProps) {
     }));
   }
 
+  function toggleCourse(pathway: string, course: string) {
+    setDrafts((current) => {
+      const courses = current[pathway].courses;
+      const next = courses.includes(course)
+        ? courses.filter((c) => c !== course)
+        : COURSES.filter((c) => c === course || courses.includes(c));
+      return { ...current, [pathway]: { ...current[pathway], courses: next } };
+    });
+  }
+
   /*calls the real endpoint, and distinguishes
    creating a pathway's criteria for the first time (POST) from updating
    one that already exists (PATCH) - a new programme has neither pathway
@@ -176,26 +220,31 @@ function Criteria({ role }: CriteriaProps) {
 
     if (draft.accept.trim() === "" || draft.reject.trim() === "" ||
         Number.isNaN(accept) || Number.isNaN(reject)) {
-      setErrorMessage("Thresholds must be numbers.");
-      setTimeout(() => setErrorMessage(""), 3000);
+      flash("error", "Thresholds must be numbers.");
       return;
     }
     /* the allowed range. The input boxes' min/max only limit the
      spinner arrows  a typed value can still go past them, so the range is
     checked here before anything is sent (and again on the backend).*/
     if (accept > MAX_ACCEPT_THRESHOLD) {
-      setErrorMessage(`Accept threshold cannot be more than ${MAX_ACCEPT_THRESHOLD}%.`);
-      setTimeout(() => setErrorMessage(""), 3000);
+      flash("error", `Accept threshold cannot be more than ${MAX_ACCEPT_THRESHOLD}%.`);
       return;
     }
     if (reject < MIN_REJECT_THRESHOLD) {
-      setErrorMessage(`Reject threshold cannot be lower than ${MIN_REJECT_THRESHOLD}%.`);
-      setTimeout(() => setErrorMessage(""), 3000);
+      flash("error", `Reject threshold cannot be lower than ${MIN_REJECT_THRESHOLD}%.`);
       return;
     }
     if (accept <= reject) {
-      setErrorMessage("Accept threshold must be greater than reject threshold.");
-      setTimeout(() => setErrorMessage(""), 3000);
+      flash("error", "Accept threshold must be greater than reject threshold.");
+      return;
+    }
+    // Same rule the backend checks (criteria_service.validate_weighting_rules)
+    if (draft.courses.length === 0) {
+      flash("error", "Choose at least one course to count.");
+      return;
+    }
+    if (pathway === "csc05" && draft.courses.length < 3) {
+      flash("error", "UCT (CSC05) applicants are ranked on their best 3 courses, so choose at least 3.");
       return;
     }
 
@@ -210,13 +259,15 @@ function Criteria({ role }: CriteriaProps) {
         /* Only the fields that actually changed are sent. CriteriaUpdate
          now supports true partial updates (see schemas/criteria.py), so
          there's no need to resend both thresholds every time.*/
-        const body: Record<string, number> = {};
+        const body: Record<string, unknown> = {};
         if (accept !== existing.threshold_accept) body.threshold_accept = accept;
         if (reject !== existing.threshold_reject) body.threshold_reject = reject;
+        if (!sameCourses(draft.courses, coursesOf(existing))) {
+          body.weighting_rules = { included_courses: draft.courses };
+        }
 
         if (Object.keys(body).length === 0) {
-          setSaveMessage(`${pathway.toUpperCase()} - no changes to save.`);
-          setTimeout(() => setSaveMessage(""), 3000);
+          flash("saved", `${pathway.toUpperCase()} - no changes to save.`);
           setSaving(null);
           return;
         }
@@ -233,7 +284,10 @@ function Criteria({ role }: CriteriaProps) {
             source: pathway,
             threshold_accept: accept,
             threshold_reject: reject,
-            weighting_rules: null,
+            // No list = all four courses count
+            weighting_rules: sameCourses(draft.courses, COURSES)
+              ? null
+              : { included_courses: draft.courses },
           },
         });
       }
@@ -245,13 +299,13 @@ function Criteria({ role }: CriteriaProps) {
        backend (criteria_service.recalculate_all_decisions) - the old
        message ("saved successfully!") didn't say that, and it matters:
        this isn't a cosmetic save, it can change real decisions.*/
-      setSaveMessage(
-        `${pathway.toUpperCase()} criteria saved. Applications on this pathway have been re-evaluated.`
+      flash(
+        "saved",
+        `${pathway.toUpperCase()} criteria saved. Applications on this pathway have been re-evaluated.`,
+        4000
       );
-      setTimeout(() => setSaveMessage(""), 4000);
     } catch (err) {
-      setErrorMessage(err instanceof ApiError ? err.message : "Save failed. Please try again.");
-      setTimeout(() => setErrorMessage(""), 4000);
+      flash("error", err instanceof ApiError ? err.message : "Save failed. Please try again.", 4000);
     } finally {
       setSaving(null);
     }
@@ -262,24 +316,14 @@ function Criteria({ role }: CriteriaProps) {
     setDrafts((current) => ({
       ...current,
       [pathway]: existing
-        ? { accept: String(existing.threshold_accept), reject: String(existing.threshold_reject) }
-        : { accept: "", reject: "" },
+        ? {
+            accept: String(existing.threshold_accept),
+            reject: String(existing.threshold_reject),
+            courses: coursesOf(existing),
+          }
+        : EMPTY_DRAFT,
     }));
     setErrorMessage("");
-  }
-
-  if (!isViewer) {
-    return (
-      <div className="app">
-        <Sidebar role={role} active="criteria" />
-        <main className="main">
-          <div className="page-header">
-            <p className="page-subheader">Honours Admissions</p>
-            <h1>Admissions Criteria</h1>
-          </div>
-        </main>
-      </div>
-    );
   }
 
   const renderPathwayCard = (pathway: "csc05" | "csc06", title: string) => {
@@ -302,6 +346,15 @@ function Criteria({ role }: CriteriaProps) {
               <div className="threshold-item">
                 <label>Reject Threshold:</label>
                 <p className="threshold-value">{existing.threshold_reject}%</p>
+              </div>
+              <div className="threshold-item">
+                <label>Courses counted:</label>
+                <p className="threshold-value">
+                  {sameCourses(coursesOf(existing), COURSES)
+                    ? "All four CS courses"
+                    : coursesOf(existing).join(", ")}
+                  {pathway === "csc05" && " (best 3)"}
+                </p>
               </div>
 
               {/* how many of THIS pathway's applicants actually fall
@@ -368,6 +421,20 @@ function Criteria({ role }: CriteriaProps) {
                   className="form-input"
                 />
               </div>
+
+              <fieldset className="form-group course-choices">
+                <legend>Courses counted toward the average:</legend>
+                {COURSES.map((course) => (
+                  <label key={course} className="course-choice">
+                    <input
+                      type="checkbox"
+                      checked={draft.courses.includes(course)}
+                      onChange={() => toggleCourse(pathway, course)}
+                    />{" "}
+                    {course}
+                  </label>
+                ))}
+              </fieldset>
 
               <div className="form-buttons">
                 <button

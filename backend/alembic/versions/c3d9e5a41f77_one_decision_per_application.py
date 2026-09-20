@@ -1,7 +1,7 @@
 """one decision per application: collapse duplicate rows, enforce uniqueness
 
 Revision ID: c3d9e5a41f77
-Revises: b7f1c4a92d10
+Revises: b2c3d4e5f6a7
 Create Date: 2026-09-18
 
 An application used to accumulate a new AdmissionDecision row every time a

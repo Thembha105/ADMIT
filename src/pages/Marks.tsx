@@ -6,6 +6,11 @@ import type { Role } from "../types";
 import { canEnterMarks } from "../types";
 import { apiFetch, ApiError } from "../api/client";
 
+// Marks entry — typed in directly instead of the download / fill in /
+// upload spreadsheet round trip. The administrator enters UCT (CSC05) marks
+// looked up in PeopleSoft; the convener and committee enter CSC06 marks read
+// off transcripts. Every saved mark counts as verified.
+
 const COURSES = ["CSC2001F", "CSC2002S", "CSC3002F", "CSC3003S"] as const;
 
 // One row of GET /api/marks/grid/{program_id}
@@ -175,7 +180,7 @@ function Marks({ role }: MarksProps) {
           <p className="page-subtitle">
             {loading
               ? "Loading marks..."
-              : `${results.length} of ${rows.length} applicants - UCT applicants are ranked on the best 3 of these 4 courses`}
+              : `${results.length} of ${rows.length} applicants — UCT applicants are ranked on the best 3 of these 4 courses`}
           </p>
         </div>
 
@@ -187,6 +192,7 @@ function Marks({ role }: MarksProps) {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search by name or Campus Id"
+            aria-label="Search applicants"
             className="search-input"
           />
           {search && (
@@ -201,6 +207,7 @@ function Marks({ role }: MarksProps) {
             <p className="filter-label">Academic plan</p>
             <select
               value={pathway}
+              aria-label="Academic plan"
               onChange={(e) => setPathway(e.target.value)}
               className="filter-select"
             >
@@ -221,10 +228,6 @@ function Marks({ role }: MarksProps) {
             </label>
           </div>
         </div>
-
-        {!userCanEnter && (
-          <p className="permission-info">You can view marks here; entering them needs an administrator, convener or committee member.</p>
-        )}
 
         <div className="applicant-table-container">
           {loading ? (

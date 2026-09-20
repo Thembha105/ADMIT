@@ -8,6 +8,8 @@ Admin exports finalized decisions back to ASR system.
 Requires: decision_service with read/write/export functions.
 """
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.orm import Session
@@ -16,13 +18,15 @@ from app.database import get_db
 from app.dependencies import get_current_user, require_permission
 from app.models import UserRole
 from app.services import decision_service, audit_service
+
+logger = logging.getLogger(__name__)
 from app.schemas.decision import DecisionCreate, DecisionResponse
 
 router = APIRouter(prefix="/api/decisions", tags=["decisions"])
 
-
+# ════════════════════════════════════════════════════════════════════════════
 # READ - Get latest decision for an application
-
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.get("/application/{application_id}", response_model=DecisionResponse)
 def get_latest_decision(
@@ -50,9 +54,9 @@ def get_latest_decision(
     return decision
 
 
-
+# ════════════════════════════════════════════════════════════════════════════
 # READ - Get decision history for an application
-
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.get("/application/{application_id}/history", response_model=list[DecisionResponse])
 def get_decision_history(
@@ -61,24 +65,18 @@ def get_decision_history(
     current_user=Depends(get_current_user),
 ):
     """
-    Fetch ALL decisions for an application (historical changes).
-    
-    Useful for audit trail: if marks changed, there's a new decision record.
-    
-    Example scenario:
-    - Aug 1: Decision 1 (pending more marks - status="under_review")
-    - Aug 15: Decision 2 (marks arrived, avg=75.67 - status="Firm Offer")
-    - Sept 1: Decision 3 (criteria changed, re-evaluated - status="Deny: Not competitive")
-    
-    Returns list sorted by decision_date (oldest first).
+    The decision rows for an application, oldest first. Each application has
+    one decision row (updated in place), so this is normally a list of one;
+    the full history of changes is in the audit log
+    (GET /api/audit/AdmissionDecision/{decision_id}).
     """
     decisions = decision_service.get_decision_history(db, application_id)
     return decisions
 
 
-
+# ════════════════════════════════════════════════════════════════════════════
 # READ - Get all decisions for a program (for export/bulk review)
-
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.get("/program/{program_id}", response_model=list[DecisionResponse])
 def get_program_decisions(
@@ -104,13 +102,14 @@ def get_program_decisions(
             status_filter=status_filter,
         )
         return decisions
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Fetch failed: {str(e)}")
+    except Exception:
+        logger.exception("Fetch failed")
+        raise HTTPException(status_code=500, detail="Fetch failed. Please try again or contact an administrator.")
 
 
-
+# ════════════════════════════════════════════════════════════════════════════
 # CREATE - Make or override a decision (manual decision-making)
-
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.post("/", response_model=DecisionResponse, status_code=status.HTTP_201_CREATED)
 def create_decision(
@@ -119,40 +118,36 @@ def create_decision(
     current_user=Depends(require_permission("record_decision")),
 ):
     """
-    Record a new decision for an application (manual or override).
-    
-    Requires: Convenor or Committee Member role.
-    
+    Record the convener's decision for an application (first decision or an
+    override of the automated / committee outcome).
+
+    Requires: the "record_decision" permission — the convener only.
+    Committee members vote instead (see committee_votes router).
+
     Body:
     {
       "application_id": 10,
       "decision_status": "Conditional Offer: Change application from CSC05 to CSC06",
-      "decision_type": "convener_decision",
       "condition_text": null
     }
-    
-    Used for:
+
     decision_status is stored exactly as sent and is what the ASR export's
     Decision column shows.
 
-    Used for:
-    1. Borderline cases: criteria says reject (avg=69.5, threshold=70), but
-       the convener decides to accept
-    2. Overriding auto-calculated decisions
-    3. Recording final committee vote outcomes
-    
-    Logging: Audit log entry created showing who made the decision and when.
+    CHANGED: decision_type is always set here to "convener_decision", whatever
+    the request says. That type is what protects the decision from being
+    overwritten by a threshold recalculation and what moves the applicant's
+    Status (a convener's Firm Offer -> Ready to register), so it must not
+    depend on the browser sending the right string.
+
+    Logging: the decision service writes the audit entries.
     """
     try:
-        # REMOVED: the manual audit_service.log_change() call that used to
-        # follow this - decision_service.create_decision() (aliased from
-        # record_decision) already logs the creation internally. Calling
-        # log_change() again here wrote a second row for the same event.
         decision = decision_service.create_decision(
             db=db,
             application_id=data.application_id,
             decision_status=data.decision_status,
-            decision_type=data.decision_type,
+            decision_type="convener_decision",
             condition_text=data.condition_text,
             created_by=current_user.id,
         )
@@ -161,14 +156,15 @@ def create_decision(
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
+    except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Decision creation failed: {str(e)}")
+        logger.exception("Decision creation failed")
+        raise HTTPException(status_code=500, detail="Decision creation failed. Please try again or contact an administrator.")
 
 
-
+# ════════════════════════════════════════════════════════════════════════════
 # EXPORT - Export all finalized decisions to ASR format
-
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.post("/export/{program_id}")
 def export_decisions(
@@ -203,7 +199,7 @@ def export_decisions(
     - Audit log entries created for each decision export
     - File written to disk (path configured in settings)
 
-    ADDED - optional filters, so a list can be exported per stage (the
+    ADDED — optional filters, so a list can be exported per stage (the
     Decisions page sends its current filters):
     - only_new=true      only decisions not yet sent and not already in the ASR
     - decision=...       only these Decision values (repeat the parameter)
@@ -224,40 +220,39 @@ def export_decisions(
     except ValueError as e:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
+    except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Export failed: {str(e)}")
+        logger.exception("Export failed")
+        raise HTTPException(status_code=500, detail="Export failed. Please try again or contact an administrator.")
 
 
-
+# ════════════════════════════════════════════════════════════════════════════
 # EXPORT - Download the decisions export as an actual .xlsx file
-
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.get("/export/{program_id}/download")
 def download_decision_export(
     program_id: int,
+    file: str | None = Query(None),
     db: Session = Depends(get_db),
     current_user=Depends(require_permission("export_decisions")),
 ):
     """
-    ADDED: streams the Decisions-<program_code>-<date>.xlsx file to the browser
-    as a real download - what the Decisions page's "Download" button calls, as
-    distinct from POST /export/{program_id} above, which generates the file and
-    marks the decisions exported.
+    Streams a Decisions .xlsx to the browser as a real download — what the
+    Decisions page's "Download" button calls, as distinct from
+    POST /export/{program_id} above, which generates the file and marks the
+    decisions exported.
 
-    Serves the file the export run already wrote to disk when it's there, and
-    only rebuilds the workbook when it isn't (e.g. someone hits this endpoint
-    without running an export first). Rebuilding every time meant a download
-    repeated the entire export - same queries, same workbook - which is why it
-    used to take as long as generating it.
+    CHANGED: pass ?file=<file_name returned by the export> to download
+    exactly that export run's file — the rows that were just marked as sent.
+    Without it (or if that file no longer exists) the current full list is
+    built fresh, without marking anything exported.
 
-    Requires: Admin or Convener role (same as the export above).
+    Requires: Admin (same as the export above).
     """
-    import os
-
     try:
-        file_path = decision_service.get_export_file_path(db, program_id)
-        if os.path.exists(file_path):
+        file_path = decision_service.find_export_file(db, program_id, file) if file else None
+        if file_path:
             # CHANGED: saved under ASR's own filename ("Decisions -
             # YYYY-MM-DD.xlsx") rather than the on-disk name, which keeps the
             # programme code only so same-day exports don't overwrite each other.
@@ -268,8 +263,9 @@ def download_decision_export(
             )
 
         buffer, filename = decision_service.build_decision_export_workbook(db, program_id)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Download failed: {str(e)}")
+    except Exception:
+        logger.exception("Download failed")
+        raise HTTPException(status_code=500, detail="Download failed. Please try again or contact an administrator.")
 
     return StreamingResponse(
         buffer,
@@ -278,9 +274,9 @@ def download_decision_export(
     )
 
 
-
+# ════════════════════════════════════════════════════════════════════════════
 # READ - The rows the export would write, for the Decisions page
-
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.get("/export/{program_id}/preview")
 def preview_decision_export(
@@ -289,7 +285,7 @@ def preview_decision_export(
     current_user=Depends(require_permission("view_all")),
 ):
     """
-    ADDED: exactly the rows the Decisions export writes, in ASR's format -
+    ADDED: exactly the rows the Decisions export writes, in ASR's format —
     what the Decisions page table displays.
 
     The page and the spreadsheet both come from
@@ -316,10 +312,11 @@ def preview_decision_export(
 
     try:
         rows = application_service.export_decision_list(db, program_id)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Preview failed: {str(e)}")
+    except Exception:
+        logger.exception("Preview failed")
+        raise HTTPException(status_code=500, detail="Preview failed. Please try again or contact an administrator.")
 
-    # decision_id is an internal key used to mark exported decisions - not
+    # decision_id is an internal key used to mark exported decisions — not
     # something the page needs.
     return [{k: v for k, v in row.items() if k != "decision_id"} for row in rows]
 
@@ -336,7 +333,7 @@ def get_asr_mismatches(
 ):
     """
     ADDED: every application whose decision here disagrees with the faculty's
-    own record from the latest ASR import - e.g. an offer made here but the
+    own record from the latest ASR import — e.g. an offer made here but the
     ASR shows the applicant withdrew, or a decision sent to the faculty that
     the ASR still shows as unprocessed.
 
@@ -354,13 +351,14 @@ def get_asr_mismatches(
 
     try:
         return application_service.find_asr_mismatches(db, program_id)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Mismatch check failed: {str(e)}")
+    except Exception:
+        logger.exception("Mismatch check failed")
+        raise HTTPException(status_code=500, detail="Mismatch check failed. Please try again or contact an administrator.")
 
 
 # ════════════════════════════════════════════════════════════════════════════
 # READ - Get ranking summary for committee review
-
+# ════════════════════════════════════════════════════════════════════════════
 
 @router.get("/program/{program_id}/ranked-applicants")
 def get_ranked_applicants_for_decision(
@@ -379,7 +377,7 @@ def get_ranked_applicants_for_decision(
         "name": "Alice Smith",
         "average": 75.67,
         "rank": 1,
-        "status": "accepted"
+        "status": "accept"
       },
       {
         "applicant_id": 5,
@@ -400,5 +398,6 @@ def get_ranked_applicants_for_decision(
     try:
         applicants = decision_service.get_ranked_applicants_for_decision(db, program_id)
         return applicants
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Ranking fetch failed: {str(e)}")
+    except Exception:
+        logger.exception("Ranking fetch failed")
+        raise HTTPException(status_code=500, detail="Ranking fetch failed. Please try again or contact an administrator.")

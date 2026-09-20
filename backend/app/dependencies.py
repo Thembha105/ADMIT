@@ -25,7 +25,7 @@ ALGORITHM = "HS256"
 # How long an issued access token stays valid. Configurable via .env
 # (ACCESS_TOKEN_EXPIRE_HOURS) rather than hardcoded, since login and refresh
 # in auth.py both need the same value and shouldn't drift out of sync.
-ACCESS_TOKEN_EXPIRE_HOURS = int(os.getenv("ACCESS_TOKEN_EXPIRE_HOURS"))
+ACCESS_TOKEN_EXPIRE_HOURS = int(os.getenv("ACCESS_TOKEN_EXPIRE_HOURS") or 8)  # CHANGED: 8 hours if unset, instead of crashing at start-up
 
 # tokenUrl points at the login endpoint that issues tokens. This is what was
 # missing before — oauth2_scheme was referenced but never created, so every

@@ -3,7 +3,7 @@ import {useParams, useNavigate} from "react-router-dom";
 import "../index.css";
 import Sidebar from "../components/Sidebar";
 import type { Role } from "../types";
-import { canVote, canEnterMarks } from "../types";
+import { canVote, canDecide, canEnterMarks } from "../types";
 import { apiFetch, ApiError } from "../api/client";
 
 interface ApplicantFull {
@@ -23,6 +23,7 @@ interface ApplicantListRow {
     student_number: string;
     application_id: number | null;
     application_status: string | null;
+    // ADDED: the faculty's own record (latest ASR) and any disagreement with it
     asr_program_action?: string | null;
     asr_program_status?: string | null;
     asr_program_reason?: string | null;
@@ -120,11 +121,18 @@ function ApplicantDetails({ role }: ApplicantDetailsProps) {
     const [loadError, setLoadError] = useState<string | null>(null);
     const [actionError, setActionError] = useState<string | null>(null);
     const [saving, setSaving] = useState(false);
+    // ADDED: set when criteria or votes couldn't be loaded (not "none exist")
+    const [partialError, setPartialError] = useState<string | null>(null);
 
-    async function loadAll() {
+    // Loads everything the page shows. isCancelled lets a slower response for
+    // a previous applicant be ignored when the user has already moved on.
+    async function loadAll(isCancelled: () => boolean = () => false) {
         if (!campusID) return;
+        setLoadError(null);
+        setPartialError(null);
         try {
             const programs = await apiFetch<Program[]>("/programs/");
+            if (isCancelled()) return;
             if (programs.length === 0) {
                 setLoadError("No programme found.");
                 return;
@@ -132,48 +140,80 @@ function ApplicantDetails({ role }: ApplicantDetailsProps) {
             const programId = programs[0].id;
 
             const list = await apiFetch<ApplicantListRow[]>(`/applicants/list/${programId}`);
+            if (isCancelled()) return;
             const row = list.find((r) => r.student_number === campusID);
             if (!row) {
                 setLoadError(`No applicant found with Campus ID ${campusID}.`);
                 return;
             }
-            setListRow(row);
 
             const full = await apiFetch<ApplicantFull>(`/applicants/${row.id}`);
+            const applicantMarks = await apiFetch<MarkRow[]>(`/marks/applicant/${row.id}`);
+            if (isCancelled()) return;
+            setListRow(row);
             setApplicant(full);
+            setMarks(applicantMarks);
 
-            setMarks(await apiFetch<MarkRow[]>(`/marks/applicant/${row.id}`));
-
-            // Criteria may not exist yet for this pathway so a normal state, not an error
+            // Criteria may not exist yet for this pathway: a 404 is a normal
+            // state. Any other failure is reported, not shown as "no criteria".
             try {
-                setCriteria(await apiFetch<CriteriaRow>(`/criteria/${programId}/${full.source}`));
-            } catch {
+                const c = await apiFetch<CriteriaRow>(`/criteria/${programId}/${full.source}`);
+                if (!isCancelled()) setCriteria(c);
+            } catch (err) {
+                if (isCancelled()) return;
                 setCriteria(null);
+                if (!(err instanceof ApiError && err.status === 404)) {
+                    setPartialError("Could not load the admission criteria, so this applicant can't be classified right now.");
+                }
             }
 
             if (row.application_id) {
-                setVotesData(await apiFetch<VotesResponse>(
-                    `/committee-votes/application/${row.application_id}`
-                ));
-
-                // No decision recorded yet so also a normal state, not an error
+                // A failure here shouldn't blank the whole page
                 try {
-                    setDecision(await apiFetch<DecisionRow>(`/decisions/application/${row.application_id}`));
+                    const votes = await apiFetch<VotesResponse>(
+                        `/committee-votes/application/${row.application_id}`
+                    );
+                    if (!isCancelled()) setVotesData(votes);
                 } catch {
-                    setDecision(null);
+                    if (isCancelled()) return;
+                    setVotesData(null);
+                    setPartialError("Could not load the committee votes.");
+                }
+
+                // No decision recorded yet (404) is a normal state, not an error
+                try {
+                    const d = await apiFetch<DecisionRow>(`/decisions/application/${row.application_id}`);
+                    if (!isCancelled()) setDecision(d);
+                } catch {
+                    if (!isCancelled()) setDecision(null);
                 }
             }
         } catch (err) {
+            if (isCancelled()) return;
             setLoadError(
                 err instanceof ApiError ? err.message : "Could not load applicant. Is the backend running?"
             );
         } finally {
-            setLoading(false);
+            if (!isCancelled()) setLoading(false);
         }
     }
 
     useEffect(() => {
-        loadAll();
+        // Opening a different applicant starts from a clean page, not the
+        // previous applicant's details.
+        let cancelled = false;
+        setLoading(true);
+        setApplicant(null);
+        setListRow(null);
+        setMarks([]);
+        setCriteria(null);
+        setVotesData(null);
+        setDecision(null);
+        loadAll(() => cancelled);
+        return () => {
+            cancelled = true;
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [campusID]);
 
     //Save the convener's decision which is stored exactly as written, e.g. "Conditional Offer"
@@ -290,10 +330,12 @@ function ApplicantDetails({ role }: ApplicantDetailsProps) {
                         <h2>{applicant.first_name} {applicant.last_name}</h2>
 
                         <p className="applicant-id-large">
-                            Campus ID:{applicant.student_number}
+                            Campus Id: {applicant.student_number}
                         </p>
 
                     </div>
+
+                    {partialError && <div className="error-message">{partialError}</div>}
 
                     {/*Personal information*/}
                     <div className="details-card">
@@ -307,7 +349,7 @@ function ApplicantDetails({ role }: ApplicantDetailsProps) {
                             <span className="info-label">Last Name:</span>
                             <span className="info-value">{applicant.last_name}</span>
 
-                            <span className="info-label">Student number:</span>
+                            <span className="info-label">Campus Id:</span>
                             <span className="info-value">{applicant.student_number ?? "—"}</span>
 
                             <span className="info-label">Email:</span>
@@ -342,7 +384,9 @@ function ApplicantDetails({ role }: ApplicantDetailsProps) {
                                 </span>
 
                             <span className="info-value">
-                                {listRow.application_status?.replace(/_/g, " ") ?? "—"}
+                                {listRow.application_status
+                                    ? listRow.application_status.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase())
+                                    : "—"}
                             </span>
 
                             <span className="info-label">
@@ -481,8 +525,9 @@ function ApplicantDetails({ role }: ApplicantDetailsProps) {
 
                                 {showVoteInput && (
                                     <div className="vote-member">
-                                        <label>Your vote: </label>
+                                        <label htmlFor="my-vote">Your vote: </label>
                                         <select
+                                            id="my-vote"
                                             value={myVote}
                                             onChange={(e) =>
                                                 setMyVote(e.target.value as "accept" | "reject")
@@ -526,7 +571,7 @@ function ApplicantDetails({ role }: ApplicantDetailsProps) {
                     </div>
 
                     {/*Convener decision */}
-                    {role === "convener" && classification === "borderline" && (
+                    {canDecide(role) && classification === "borderline" && (
                         <div className="details-card convener-decision-card">
 
                             <h2>Convener Decision</h2>

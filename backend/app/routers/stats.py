@@ -21,6 +21,8 @@ from app.database import get_db
 from app.dependencies import require_permission
 from app.services import stats_service
 
+# ADDED: matches the pattern already in imports.py — see the except block
+# below for why raw exception text no longer reaches the client.
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/stats", tags=["stats"])
@@ -39,19 +41,18 @@ def get_program_stats(
     {
       "total": 275,
       "internal": 180, "external": 95,
-      "applied": 275, "reviewed": 0, "decision_pending": 0,
+      "applied": 275, "reviewed": 0, "ready_to_register": 0,
       "under_review": 0, "conditional_offers": 0,
       "firm_offers": 0, "rejected": 0,
       "no_decision_yet": 275
     }
 
+    See stats_service.get_program_stats for what each key counts.
+
     No response_model: this is a computed aggregate dict, not an ORM object,
     so there's no schema to map it to. The service returns exactly these
     keys and nothing else, so there's no risk of leaking internal fields.
 
-    Decision counts use the LATEST decision per application only — see
-    stats_service.get_program_stats's docstring for why counting raw
-    decision rows would double-count.
     """
     try:
         return stats_service.get_program_stats(db, program_id)

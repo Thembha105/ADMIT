@@ -21,9 +21,11 @@ Built for **CSC3003S (Capstone)**, 2026 — client: **Jan Buys / UCT Computer Sc
 Admissions data currently lives across multiple spreadsheets, requiring manual consolidation and review. ADMIT centralises this into a single system that:
 
 - Stores applicant, application, mark, and criteria data in one database
-- Imports ASR spreadsheet exports directly, auto-detecting sheet types and applicant pathways
-- Applies a **configurable admission criteria formula** per programme (no hardcoded thresholds)
-- Automatically re-evaluates every application when a threshold changes
+- Imports ASR exports (`.xlsx`, `.xls` or `.csv`), auto-detecting sheet types and applicant pathways
+- Applies a **configurable admission criteria formula** per pathway (CSC05 / CSC06), with no hardcoded thresholds
+- Automatically re-evaluates every application on a pathway when its thresholds change
+- Lets the committee vote on borderline applicants and the convener record the final decision
+- Exports decisions in ASR's own format and flags where the faculty's records disagree
 - Provides **role-based views** (admin, convener, committee member) so each user sees only what's relevant
 - Logs every field-level change to an audit trail
 
@@ -35,7 +37,7 @@ Admissions data currently lives across multiple spreadsheets, requiring manual c
 - **Database:** PostgreSQL, hosted on Supabase
 - **Frontend:** React 19, TypeScript, Vite
 - **Auth:** JWT (python-jose), bcrypt password hashing
-- **Testing:** Vitest + React Testing Library (frontend)
+- **Testing:** pytest (backend); Vitest + React Testing Library (frontend)
 - **Spreadsheet handling:** openpyxl
 
 ---
@@ -57,6 +59,8 @@ ADMIT/
 │   │   │                       #   programs, audit, stats
 │   │   ├── services/           # Business logic — one per domain
 │   │   └── schemas/            # Pydantic request/response models
+│   ├── tests/                  # pytest suite (services, routers, imports, security)
+│   ├── generate_test_report.py # Runs pytest, writes a Markdown report
 │   ├── alembic/                # Database migrations
 │   ├── alembic.ini
 │   └── requirements.txt
@@ -64,8 +68,8 @@ ADMIT/
 │   ├── api/client.ts           # Single API layer — all backend calls go here
 │   ├── components/Sidebar.tsx
 │   ├── pages/                  # Login, Dashboard, Applicants,
-│   │                           #   ApplicantDetails, ASRImport,
-│   │                           #   Criteria, Decisions
+│   │                           #   ApplicantDetails, ASRImport, Marks,
+│   │                           #   Criteria, Decisions (+ *.test.tsx)
 │   ├── types.ts                # Role type + permission helpers
 │   └── App.tsx                 # Routes and route guards
 ├── docs/
@@ -81,8 +85,9 @@ These hold across the whole backend — worth knowing before adding code:
 - **Routers own transactions.** Services never call `db.commit()`; the router commits on success and rolls back in its `except` block.
 - **`ValueError` from a service means "bad input"** → the router turns it into a 400. Anything else is a 500.
 - **Permissions, not roles.** Endpoints use `Depends(require_permission("action"))`, with the role→permission map living in one place (`user_service.PERMISSIONS`).
-- **`models.py` is authoritative** over the ER diagram, which is stale.
+- **`models.py` defines the schema.** The ER diagram is up to date with it; if the two ever disagree, `models.py` wins.
 - **Bulk queries, not per-row queries.** The database is remote (~200ms round-trip), so per-row lookups in a loop are a serious performance trap — see `docs/MANUAL_TESTING_LOG.md` Test 12.
+- **One decision row per application.** Recalculating after a threshold change updates that row in place rather than adding a new one.
 
 ---
 
@@ -159,53 +164,95 @@ Login is by **username**, not email. These are development placeholders and shou
 
 ### First-run setup
 
-A **Programme** must exist before applicants can be imported — it's the container everything else is filed under. Create one via `POST /api/programs/` as an admin, or through the API docs at `/api/docs`.
+A **Programme** must exist before applicants can be imported — it's the container everything else is filed under. ASR Import shows "No programme found" until one exists. Create one via `POST /api/programs/` as an admin.
 
-### Frontend tests
+The Authorize button in `/api/docs` may not accept this API's JSON login (the docs declare an OAuth2 form flow; `/auth/login` takes a JSON body). If it fails, log in directly and send the token yourself:
 
 ```bash
-npm test
+curl -X POST http://localhost:8000/api/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"username":"admin","password":"ChangeMe123!"}'
 ```
+
+The frontend is unaffected — it builds the `Authorization` header itself.
+
+---
+
+## Testing
+
+### Backend
+
+```bash
+cd backend
+pytest
+```
+
+To run pytest and write a Markdown report in one step:
+
+```bash
+python generate_test_report.py                          # writes TEST_REPORT.md
+python generate_test_report.py -o docs/TEST_REPORT.md   # custom output path
+python generate_test_report.py -- tests/test_criteria_service.py   # subset
+```
+
+The exit code mirrors pytest's. Coverage includes `test_import_service.py` (row validation, dedup, one bad row not blocking the rest), `test_upload_file_types.py` (`.xlsx`/`.csv` accepted, other types and unrecognised CSVs rejected), `test_criteria_service.py` (threshold bounds, reclassification after a threshold change), `test_ranking_service.py` (accept/borderline/reject boundaries), `test_decision_service.py`, `test_applicant_service.py` (including audit logging), `test_router_validation.py` and `test_sql_injection.py` (injection payloads through login, search and create paths).
+
+### Frontend
+
+```bash
+npm test          # or: npx vitest run
+```
+
+Tests sit next to the pages they cover and mock `apiFetch`, except `Decisions` and `Marks`, which stub the global `fetch` and run through the real `client.ts`. Covered: Login (incl. 401/403/network errors), Dashboard, Applicants, ApplicantDetails (classification, voting gate, convener decision), ASRImport (file-type validation), Criteria (threshold validation, POST vs PATCH), Decisions (filters, export, mismatches) and Marks, plus the logout/route-guard flow.
+
+### Manual testing
+
+See `docs/MANUAL_TESTING_LOG.md`.
 
 ---
 
 ## Implementation Status
 
-Honest snapshot of what's connected to the real backend versus still running on placeholder data.
+Snapshot of what is connected to the real backend.
 
 ### Wired to the backend
 
 | Feature | Notes |
 |---|---|
-| Login / auth | Real JWT for all three roles, role-based route guards |
-| ASR Import | Multi-sheet detection, pathway auto-detection, dedup flagging, import history |
-| Applicants list | Real data with computed averages, search, filter, sort |
+| Login / auth | Real JWT for all three roles, role-based route guards. Role is stored so a refresh keeps the session; logout clears both token and role |
+| ASR Import | Accepts `.xlsx`, `.xls`, `.csv`; sheet type detected from headers; CSC05/CSC06 pathway detected per row; rows for other programmes counted, not imported; unrecognised sheets listed; dedup flagging; import history |
+| Applicants list | Real data with computed averages, search, filter (status, plan, decision), sort |
+| Applicant details | Marks, classification against the pathway's thresholds, committee votes (one per member, not changeable), convener decision, final decision |
+| Marks | Grid entry for the four course marks. UCT applicants are ranked on the best 3 of 4 |
+| Criteria | Thresholds set per pathway (CSC05 / CSC06); accept ≤ 100, reject ≥ 50, accept > reject; partial updates; every application on the pathway re-evaluated on save; live accept/borderline/reject counts. Edited by the convener; other roles view only |
+| Decisions | Table built from the ASR export rows; filters; "only new" on by default; mismatches against the faculty's records; export and download (admin only) |
 | Dashboard | Live aggregate statistics |
 | User management | Admin-only account creation (API only, no UI yet) |
 | Programmes | Full CRUD (API only, no UI yet) |
-| Criteria | Full CRUD **on the backend**, including automatic re-evaluation of all applications when a threshold changes |
-| Marks | Import, per-mark verification, bulk verification |
 | Audit trail | Field-level logging on every write; query/statistics/export endpoints |
 
-### Still on placeholder data
+### Design decisions
 
-| Page | Blocked on |
+| Question | Decision |
 |---|---|
-| `Criteria.tsx` | Open design question — frontend splits thresholds by CSC05/CSC06 pathway, backend stores one threshold pair per programme |
-| `Decisions.tsx` | Open design question — decision vocabulary granularity |
-| `ApplicantDetails.tsx` | Open design question — committee voting model |
+| Committee voting | One vote per member, stored per voter; the result is recorded as a `committee_vote` decision |
+| Criteria per pathway | Separate thresholds for CSC05 and CSC06 |
+| Decision vocabulary | ASR's own wording (e.g. "Conditional Offer: Change application from CSC05 to CSC06") stored as `decision_status`, with a `decision_type` (`committee_vote` / `convener_decision`) |
+| Mark verification | Marks are verified when created — there is no transcript upload to verify against. The verify endpoints remain for flagging or rejecting a specific bad mark |
 
-> **Note:** `Criteria.tsx` currently shows a "saved successfully" message without saving anything to the backend. This is a known limitation of the unwired page, not a working feature.
+### Still open
 
-### Open design questions
+- **`Application.status`** — the list filters on `applied`, `reviewed` and `ready_to_register`. Confirm what advances an application between them, and whether any status is unreachable.
 
-These need a team/client decision before the remaining pages can be completed. They are variations of one underlying question: *how does an application move through the system, and who moves it?*
+### Known gaps
 
-1. **Committee voting** — the UI models three structured per-member votes; the backend stores a single free-text `decision_reason`. Change the UI, or the schema?
-2. **Criteria per pathway** — does the client need different admission standards for internal (CSC05) versus external (CSC06) applicants? If not, the frontend collapses to one threshold pair and works against the existing backend today. If so, it requires a schema change, a migration, and a rethink of how recalculation works.
-3. **Decision vocabulary** — "Firm Offer" / "Conditional Offer" in the UI versus the backend's four-value `DecisionStatus` enum.
-4. **`Application.status`** — nothing currently advances it, so every application stays at `applied` and `decision_pending` is unreachable. Is it redundant with the decisions table, or a distinct workflow stage something should be setting?
-5. **Mark verification** — the system requires marks to be verified before they affect rankings, but provides no transcript upload or viewer to verify them against. Should transcript upload be added, or is verification an import-level sign-off?
+- **No session blocklist.** Tokens are stateless JWTs; logging out clears the browser's copy, but a token already issued stays valid until it expires.
+- HTTPS is not enforced yet (deployment).
+- No rate limiting on login.
+- No upload size limit on import.
+- No row-level security on the database.
+- Concurrent edits are last-write-wins; not tested under multiple users.
+- Per-role navigation and live multi-session criteria updates have not been checked in a browser.
 
 ---
 
